@@ -10,6 +10,7 @@ if hasattr(sys.stdout, 'reconfigure'):
 
 GEMINI_DIR = os.path.expanduser("~/.gemini")
 CREDS_FILE = os.path.join(GEMINI_DIR, "oauth_creds.json")
+CLI_TOKEN_FILE = os.path.join(GEMINI_DIR, "antigravity-cli", "antigravity-oauth-token")
 ACCOUNTS_FILE = os.path.join(GEMINI_DIR, "google_accounts.json")
 PROFILES_DIR = os.path.join(GEMINI_DIR, "account_profiles")
 META_FILE = os.path.join(PROFILES_DIR, "accounts_meta.json")
@@ -56,6 +57,13 @@ def init_storage():
                 except Exception:
                     pass
 
+        slot_cli_file = os.path.join(PROFILES_DIR, f"acc_{slot_str}_cli.json")
+        if not os.path.exists(slot_cli_file) and os.path.exists(CLI_TOKEN_FILE):
+            try:
+                shutil.copy2(CLI_TOKEN_FILE, slot_cli_file)
+            except Exception:
+                pass
+
     if needs_save:
         with open(META_FILE, 'w', encoding='utf-8') as f:
             json.dump(meta, f, indent=2)
@@ -78,7 +86,15 @@ def save_current_account(slot: int, custom_name: str = "") -> bool:
         return False
 
     slot_path = os.path.join(PROFILES_DIR, f"acc_{slot}.json")
-    shutil.copy2(CREDS_FILE, slot_path)
+    if os.path.exists(CREDS_FILE):
+        shutil.copy2(CREDS_FILE, slot_path)
+
+    slot_cli_path = os.path.join(PROFILES_DIR, f"acc_{slot}_cli.json")
+    if os.path.exists(CLI_TOKEN_FILE):
+        try:
+            shutil.copy2(CLI_TOKEN_FILE, slot_cli_path)
+        except Exception:
+            pass
     
     with open(META_FILE, 'r', encoding="utf-8") as f:
         meta = json.load(f)
@@ -108,7 +124,15 @@ def switch_account(slot: int) -> bool:
             print(f"✖ Ошибка: Данные для Слота #{slot} не найдены.")
             return False
 
-    shutil.copy2(slot_path, CREDS_FILE)
+    if os.path.exists(slot_path):
+        shutil.copy2(slot_path, CREDS_FILE)
+
+    slot_cli_path = os.path.join(PROFILES_DIR, f"acc_{slot}_cli.json")
+    if os.path.exists(slot_cli_path):
+        try:
+            shutil.copy2(slot_cli_path, CLI_TOKEN_FILE)
+        except Exception:
+            pass
 
     with open(META_FILE, "r", encoding="utf-8") as f:
         meta = json.load(f)
@@ -137,6 +161,13 @@ def delete_slot(slot: int) -> bool:
     if os.path.exists(slot_path):
         try:
             os.remove(slot_path)
+        except Exception:
+            pass
+
+    slot_cli_path = os.path.join(PROFILES_DIR, f"acc_{slot}_cli.json")
+    if os.path.exists(slot_cli_path):
+        try:
+            os.remove(slot_cli_path)
         except Exception:
             pass
 
