@@ -1,0 +1,1588 @@
+import os
+import sys
+import json
+import time
+import textwrap
+import threading
+import subprocess
+import webbrowser
+import io
+import tkinter as tk
+from tkinter import messagebox, simpledialog
+import customtkinter as ctk
+from PIL import Image
+
+from account_manager import (
+    get_account_status,
+    rotate_to_next_account,
+    switch_account,
+    save_current_account,
+    delete_slot,
+    rename_slot,
+    get_current_email,
+    authorize_slot_interactive
+)
+from remote_server import (
+    start_remote_server,
+    stop_remote_server,
+    get_best_lan_ip,
+    open_firewall_rule_elevated,
+    start_tunnel,
+    stop_tunnel
+)
+
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8")
+
+if getattr(sys, "frozen", False):
+    APP_DIR = os.path.dirname(os.path.abspath(sys.executable))
+else:
+    APP_DIR = os.path.dirname(os.path.abspath(__file__))
+
+def get_python_interpreter() -> str:
+    venv_py = os.path.join(APP_DIR, ".venv", "Scripts", "python.exe")
+    if os.path.exists(venv_py):
+        return venv_py
+    return sys.executable
+
+def log_uncaught_exception(exctype, value, tb):
+    import traceback
+    with open("app_crash.log", "a", encoding="utf-8") as f:
+        f.write("\n=== UNCAUGHT EXCEPTION ===\n")
+        traceback.print_exception(exctype, value, tb, file=f)
+
+sys.excepthook = log_uncaught_exception
+
+ctk.set_appearance_mode("dark")
+ctk.set_default_color_theme("blue")
+
+# Премиальная палитра Studio Pro
+COLOR_BG_DARK = "#0d1017"
+COLOR_SIDEBAR = "#141721"
+COLOR_CARD_BG = "#191d2b"
+COLOR_CARD_BORDER = "#272c3d"
+COLOR_ACCENT_BLUE = "#38bdf8"
+COLOR_ACCENT_ORANGE = "#f97316"
+COLOR_SUCCESS = "#10b981"
+COLOR_WARNING = "#f59e0b"
+COLOR_DANGER = "#ef4444"
+COLOR_TEXT_MUTED = "#8b949e"
+
+def make_qr_image(url: str, size: int = 180):
+    try:
+        import qrcode
+        qr = qrcode.QRCode(box_size=6, border=2)
+        qr.add_data(url)
+        qr.make(fit=True)
+        img = qr.make_image(fill_color="black", back_color="white").convert("RGB")
+        return ctk.CTkImage(light_image=img, dark_image=img, size=(size, size))
+    except Exception as e:
+        print(f"make_qr_image error: {e}")
+        return None
+
+class DualAgentApp(ctk.CTk):
+    def __init__(self):
+        import ctypes
+        try:
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Antigravity.DualAgentStudio")
+        except Exception:
+            pass
+        super().__init__()
+        self.title("Dual Agent Studio Pro - Claude & Gemini Coding Workspace")
+        self.geometry("1320x880")
+        self.minsize(1140, 760)
+
+        icon_path = os.path.join(APP_DIR, "icon.ico")
+        if os.path.exists(icon_path):
+            try:
+                self.iconbitmap(icon_path)
+            except Exception:
+                pass
+
+        self.current_process = None
+        self.pipeline_thread = None
+
+        self.grid_columnconfigure(0, weight=0, minsize=320)
+        self.grid_columnconfigure(1, weight=1)
+        self.grid_rowconfigure(0, weight=1)
+        self.remote_active_url = ""
+
+        self._build_sidebar()
+        self._build_main_area()
+
+        self.update_accounts_cards()
+        self.refresh_plan_view()
+        self.refresh_qa_report()
+        self.refresh_review_report()
+
+        # Автоматический запуск сервера удаленного доступа на порту 8080
+        self.after(300, self._auto_start_remote_server)
+
+    # =========================================================================
+    # 1. САЙДБАР: КОНФИГУРАЦИЯ, ДЕЙСТВИЯ И УДАЛЕННЫЙ ДОСТУП
+    # =========================================================================
+    def _build_sidebar(self):
+        self.sidebar = ctk.CTkFrame(self, width=320, corner_radius=0, fg_color=COLOR_SIDEBAR)
+        self.sidebar.grid(row=0, column=0, sticky="nsew")
+        self.sidebar.grid_propagate(False)
+        self.sidebar.pack_propagate(False)
+
+        logo_frame = ctk.CTkFrame(self.sidebar, fg_color="transparent")
+        logo_frame.pack(fill="x", padx=18, pady=(18, 6))
+
+        lbl_logo = ctk.CTkLabel(
+            logo_frame,
+            text="⚡ DUAL AGENT",
+            font=ctk.CTkFont(size=20, weight="bold"),
+            text_color="#ffffff"
+        )
+        lbl_logo.pack(side="left")
+
+        lbl_pro = ctk.CTkLabel(
+            logo_frame,
+            text="PRO",
+            font=ctk.CTkFont(size=12, weight="bold"),
+            text_color=COLOR_ACCENT_ORANGE
+        )
+        lbl_pro.pack(side="left", padx=6)
+
+        lbl_sub = ctk.CTkLabel(
+            self.sidebar,
+            text="Claude Opus/Sonnet 5.5 + Gemini 3.8 High",
+            font=ctk.CTkFont(size=11),
+            text_color=COLOR_TEXT_MUTED
+        )
+        lbl_sub.pack(anchor="w", padx=18, pady=(0, 10))
+
+        sep1 = ctk.CTkFrame(self.sidebar, height=1, fg_color=COLOR_CARD_BORDER)
+        sep1.pack(fill="x", padx=18, pady=4)
+
+        # Модели
+        lbl_models = ctk.CTkLabel(
+            self.sidebar,
+            text="РОЛИ НЕЙРОСЕТЕЙ",
+            font=ctk.CTkFont(size=11, weight="bold"),
+            text_color=COLOR_TEXT_MUTED
+        )
+        lbl_models.pack(anchor="w", padx=18, pady=(6, 4))
+
+        # Архитектор
+        lbl_arch = ctk.CTkLabel(
+            self.sidebar,
+            text="🌐 Архитектор (План):",
+            font=ctk.CTkFont(size=11, weight="bold")
+        )
+        lbl_arch.pack(anchor="w", padx=18, pady=(2, 1))
+
+        self.opt_architect = ctk.CTkOptionMenu(
+            self.sidebar,
+            values=[
+                "Авто (Sonnet 5.5 -> Gemini 3.8)",
+                "Claude Sonnet 5.5",
+                "Gemini 3.8 Flash High"
+            ],
+            fg_color="#1f2433",
+            button_color="#2b3247",
+            button_hover_color="#373e54",
+            dropdown_fg_color="#191d2b"
+        )
+        self.opt_architect.set("Авто (Sonnet 5.5 -> Gemini 3.8)")
+        self.opt_architect.pack(fill="x", padx=18, pady=(0, 6))
+
+        # Воркер
+        lbl_work = ctk.CTkLabel(
+            self.sidebar,
+            text="⚙ Воркер (Код):",
+            font=ctk.CTkFont(size=11, weight="bold")
+        )
+        lbl_work.pack(anchor="w", padx=18, pady=(2, 1))
+
+        self.opt_worker = ctk.CTkOptionMenu(
+            self.sidebar,
+            values=["Gemini 3.8 Flash High"],
+            fg_color="#1f2433",
+            button_color="#2b3247",
+            button_hover_color="#373e54",
+            dropdown_fg_color="#191d2b"
+        )
+        self.opt_worker.set("Gemini 3.8 Flash High")
+        self.opt_worker.pack(fill="x", padx=18, pady=(0, 6))
+
+        # Тестировщик QA
+        lbl_qa = ctk.CTkLabel(
+            self.sidebar,
+            text="🧪 Тестировщик (QA):",
+            font=ctk.CTkFont(size=11, weight="bold")
+        )
+        lbl_qa.pack(anchor="w", padx=18, pady=(2, 1))
+
+        self.opt_qa = ctk.CTkOptionMenu(
+            self.sidebar,
+            values=["Gemini 3.8 Flash High", "Claude Sonnet 5.5"],
+            fg_color="#1f2433",
+            button_color="#2b3247",
+            button_hover_color="#373e54",
+            dropdown_fg_color="#191d2b"
+        )
+        self.opt_qa.set("Gemini 3.8 Flash High")
+        self.opt_qa.pack(fill="x", padx=18, pady=(0, 6))
+
+        # Ревьюер
+        lbl_rev = ctk.CTkLabel(
+            self.sidebar,
+            text="⚖ Ревьюер (Аудит):",
+            font=ctk.CTkFont(size=11, weight="bold")
+        )
+        lbl_rev.pack(anchor="w", padx=18, pady=(2, 1))
+
+        self.opt_reviewer = ctk.CTkOptionMenu(
+            self.sidebar,
+            values=[
+                "Авто (Opus 5.5 -> Gemini 3.8)",
+                "Claude Opus 5.5",
+                "Gemini 3.8 Flash High"
+            ],
+            fg_color="#1f2433",
+            button_color="#2b3247",
+            button_hover_color="#373e54",
+            dropdown_fg_color="#191d2b"
+        )
+        self.opt_reviewer.set("Авто (Opus 5.5 -> Gemini 3.8)")
+        self.opt_reviewer.pack(fill="x", padx=18, pady=(0, 8))
+
+        sep2 = ctk.CTkFrame(self.sidebar, height=1, fg_color=COLOR_CARD_BORDER)
+        sep2.pack(fill="x", padx=18, pady=4)
+
+        # Удаленный доступ (LAN / Web)
+        rem_title = ctk.CTkLabel(
+            self.sidebar,
+            text="УДАЛЁННЫЙ ДОСТУП (WEB / LAN)",
+            font=ctk.CTkFont(size=11, weight="bold"),
+            text_color=COLOR_TEXT_MUTED
+        )
+        rem_title.pack(anchor="w", padx=18, pady=(6, 2))
+
+        self.switch_remote = ctk.CTkSwitch(
+            self.sidebar,
+            text="Веб-доступ по сети",
+            font=ctk.CTkFont(size=12),
+            command=self.on_toggle_remote
+        )
+        self.switch_remote.pack(anchor="w", padx=18, pady=(0, 4))
+
+        self.lbl_remote_url = ctk.CTkLabel(
+            self.sidebar,
+            text="● Запуск сервера...",
+            font=ctk.CTkFont(size=11),
+            text_color=COLOR_ACCENT_BLUE,
+            wraplength=280,
+            justify="left"
+        )
+        self.lbl_remote_url.pack(anchor="w", padx=18, pady=(0, 4))
+
+        remote_btn_row = ctk.CTkFrame(self.sidebar, fg_color="transparent")
+        remote_btn_row.pack(fill="x", padx=18, pady=(0, 4))
+
+        self.btn_open_remote = ctk.CTkButton(
+            remote_btn_row,
+            text="🌐 Dashboard",
+            height=26,
+            fg_color="#1f2433",
+            hover_color="#2b3247",
+            command=self.on_open_remote_browser
+        )
+        self.btn_open_remote.pack(side="left", fill="x", expand=True, padx=(0, 4))
+
+        self.btn_qr_remote = ctk.CTkButton(
+            remote_btn_row,
+            text="📱 QR",
+            width=50,
+            height=26,
+            fg_color="#272c3d",
+            hover_color="#363d54",
+            command=self.on_show_qr_dialog
+        )
+        self.btn_qr_remote.pack(side="left", padx=(0, 4))
+
+        self.btn_copy_remote = ctk.CTkButton(
+            remote_btn_row,
+            text="📋",
+            width=36,
+            height=26,
+            fg_color="#272c3d",
+            hover_color="#363d54",
+            command=self.on_copy_remote_url
+        )
+        self.btn_copy_remote.pack(side="left")
+
+        # Кнопка разрешения в брандмауэре
+        self.btn_firewall = ctk.CTkButton(
+            self.sidebar,
+            text="🛡 Открыть порт 8080 (Брандмауэр)",
+            height=24,
+            font=ctk.CTkFont(size=10),
+            fg_color="#2b3145",
+            hover_color="#373e54",
+            command=self.on_open_firewall
+        )
+        self.btn_firewall.pack(fill="x", padx=18, pady=(0, 8))
+
+        sep3 = ctk.CTkFrame(self.sidebar, height=1, fg_color=COLOR_CARD_BORDER)
+        sep3.pack(fill="x", padx=18, pady=4)
+
+        # Действия над проектом
+        act_title = ctk.CTkLabel(
+            self.sidebar,
+            text="БЫСТРЫЕ ДЕЙСТВИЯ",
+            font=ctk.CTkFont(size=11, weight="bold"),
+            text_color=COLOR_TEXT_MUTED
+        )
+        act_title.pack(anchor="w", padx=18, pady=(6, 2))
+
+        self.btn_new = ctk.CTkButton(
+            self.sidebar,
+            text="+ Новый проект",
+            fg_color="#1f2433",
+            hover_color="#2b3247",
+            command=self.on_new_project
+        )
+        self.btn_new.pack(fill="x", padx=18, pady=2)
+
+        self.btn_open_folder = ctk.CTkButton(
+            self.sidebar,
+            text="📂 Открыть папку проекта",
+            fg_color="#1f2433",
+            hover_color="#2b3247",
+            command=self.on_open_folder
+        )
+        self.btn_open_folder.pack(fill="x", padx=18, pady=2)
+
+        self.btn_copy_log = ctk.CTkButton(
+            self.sidebar,
+            text="📋 Скопировать лог",
+            fg_color="#1f2433",
+            hover_color="#2b3247",
+            command=self.on_copy_log
+        )
+        self.btn_copy_log.pack(fill="x", padx=18, pady=2)
+
+        self.btn_clear_log = ctk.CTkButton(
+            self.sidebar,
+            text="🧹 Очистить терминал",
+            fg_color="#1f2433",
+            hover_color="#2b3247",
+            command=self.on_clear_log
+        )
+        self.btn_clear_log.pack(fill="x", padx=18, pady=2)
+
+        footer_frame = ctk.CTkFrame(self.sidebar, fg_color="transparent")
+        footer_frame.pack(side="bottom", fill="x", padx=18, pady=10)
+        lbl_footer = ctk.CTkLabel(
+            footer_frame,
+            text="Dual Agent Studio • Zero-Cost Ready",
+            font=ctk.CTkFont(size=10),
+            text_color=COLOR_TEXT_MUTED
+        )
+        lbl_footer.pack()
+
+    # =========================================================================
+    # 2. ОСНОВНАЯ ОБЛАСТЬ: СЛОТЫ, ТРЕКЕР, ТАБЫ И ЗАПУСК
+    # =========================================================================
+    def _build_main_area(self):
+        self.main_frame = ctk.CTkFrame(self, fg_color="transparent")
+        self.main_frame.grid(row=0, column=1, sticky="nsew", padx=16, pady=16)
+
+        self.main_frame.grid_columnconfigure(0, weight=1)
+        self.main_frame.grid_rowconfigure(2, weight=1)
+
+        # 1. ПАНЕЛЬ СЛОТОВ АККАУНТОВ GEMINI
+        self.accounts_box = ctk.CTkFrame(self.main_frame, fg_color="transparent")
+        self.accounts_box.grid(row=0, column=0, sticky="ew", pady=(0, 10))
+
+        acc_header = ctk.CTkFrame(self.accounts_box, fg_color="transparent")
+        acc_header.pack(fill="x", pady=(0, 6))
+
+        lbl_acc_title = ctk.CTkLabel(
+            acc_header,
+            text="СЛОТЫ АВТОРИЗАЦИИ GEMINI 3.8 FLASH HIGH (АВТО-РОТАЦИЯ ЛИМИТОВ)",
+            font=ctk.CTkFont(size=11, weight="bold"),
+            text_color=COLOR_TEXT_MUTED
+        )
+        lbl_acc_title.pack(side="left")
+
+        btn_rotate = ctk.CTkButton(
+            acc_header,
+            text="↻ Ротация аккаунтов",
+            width=150,
+            height=24,
+            font=ctk.CTkFont(size=11, weight="bold"),
+            fg_color="#1f2433",
+            hover_color="#2b3247",
+            command=self.on_rotate
+        )
+        btn_rotate.pack(side="right")
+
+        self.accounts_container = ctk.CTkFrame(self.accounts_box, fg_color="transparent")
+        self.accounts_container.pack(fill="x")
+
+        # 2. ТРЕКЕР ЭТАПОВ КОНВЕЙЕРА (STEP PROGRESS)
+        self.steps_frame = ctk.CTkFrame(self.main_frame, fg_color=COLOR_SIDEBAR, corner_radius=10)
+        self.steps_frame.grid(row=1, column=0, sticky="ew", pady=(0, 10))
+
+        steps_top = ctk.CTkFrame(self.steps_frame, fg_color="transparent")
+        steps_top.pack(fill="x", padx=12, pady=(10, 4))
+
+        lbl_pipe_title = ctk.CTkLabel(
+            steps_top,
+            text="ЭТАПЫ ВЫПОЛНЕНИЯ ПРОЕКТА",
+            font=ctk.CTkFont(size=11, weight="bold"),
+            text_color=COLOR_TEXT_MUTED
+        )
+        lbl_pipe_title.pack(side="left")
+
+        self.status_badge = ctk.CTkLabel(
+            steps_top,
+            text="● Готов к запуску",
+            font=ctk.CTkFont(size=12, weight="bold"),
+            text_color=COLOR_SUCCESS
+        )
+        self.status_badge.pack(side="right")
+
+        self.steps_grid = ctk.CTkFrame(self.steps_frame, fg_color="transparent")
+        self.steps_grid.pack(fill="x", padx=8, pady=(0, 8))
+        for col in range(4):
+            self.steps_grid.grid_columnconfigure(col, weight=1)
+
+        self.step_widgets = []
+        step_names = [
+            ("1. Планирование (TDD)", "Claude Sonnet 5.5"),
+            ("2. Генерация кода", "Gemini 3.8 Flash High"),
+            ("3. Тестирование (QA)", "Gemini 3.8 Flash High"),
+            ("4. Аудит качества", "Claude Opus 5.5")
+        ]
+
+        for idx, (title, agent) in enumerate(step_names):
+            box = ctk.CTkFrame(
+                self.steps_grid,
+                corner_radius=8,
+                fg_color=COLOR_CARD_BG,
+                border_width=1,
+                border_color=COLOR_CARD_BORDER
+            )
+            box.grid(row=0, column=idx, padx=4, pady=4, sticky="ew")
+
+            t_lbl = ctk.CTkLabel(box, text=title, font=ctk.CTkFont(size=11, weight="bold"))
+            t_lbl.pack(anchor="w", padx=8, pady=(6, 1))
+
+            a_lbl = ctk.CTkLabel(box, text=agent, font=ctk.CTkFont(size=10), text_color=COLOR_TEXT_MUTED)
+            a_lbl.pack(anchor="w", padx=8, pady=(0, 4))
+
+            s_lbl = ctk.CTkLabel(box, text="○ Ожидание", font=ctk.CTkFont(size=10, weight="bold"), text_color=COLOR_TEXT_MUTED)
+            s_lbl.pack(anchor="e", padx=8, pady=(0, 6))
+
+            self.step_widgets.append({"frame": box, "title": t_lbl, "agent": a_lbl, "status": s_lbl})
+
+        self.progress_bar = ctk.CTkProgressBar(self.steps_frame, height=4, corner_radius=0, progress_color=COLOR_ACCENT_BLUE)
+        self.progress_bar.pack(fill="x")
+        self.progress_bar.set(0.0)
+
+        # 3. ТАБВЬЮ
+        self.tabview = ctk.CTkTabview(self.main_frame, corner_radius=10, fg_color=COLOR_SIDEBAR)
+        self.tabview.grid(row=2, column=0, sticky="nsew", pady=(0, 10))
+
+        tab_console = self.tabview.add("💻 Терминал & Логи")
+        tab_plan = self.tabview.add("📋 План проекта (plan.json)")
+        tab_qa = self.tabview.add("🧪 Отчёт QA (Gemini 3.8)")
+        tab_review = self.tabview.add("⚖ Отчёт Ревьюера")
+        tab_remote = self.tabview.add("🌐 Удалённый доступ (Dashboard)")
+
+        # Консоль
+        tab_console.grid_columnconfigure(0, weight=1)
+        tab_console.grid_rowconfigure(0, weight=1)
+        self.console = ctk.CTkTextbox(
+            tab_console,
+            font=ctk.CTkFont(family="Consolas", size=13),
+            corner_radius=8,
+            fg_color=COLOR_BG_DARK,
+            text_color="#e6edf3"
+        )
+        self.console.grid(row=0, column=0, sticky="nsew", padx=4, pady=4)
+        self._print_welcome_banner()
+
+        # Вкладка Плана
+        tab_plan.grid_columnconfigure(0, weight=1)
+        tab_plan.grid_rowconfigure(1, weight=1)
+
+        plan_top = ctk.CTkFrame(tab_plan, fg_color="transparent")
+        plan_top.grid(row=0, column=0, sticky="ew", padx=6, pady=6)
+        self.lbl_plan_goal = ctk.CTkLabel(
+            plan_top,
+            text="Цель: не задана (введите задачу в поле внизу)",
+            font=ctk.CTkFont(size=13, weight="bold"),
+            text_color="#ffffff"
+        )
+        self.lbl_plan_goal.pack(side="left")
+
+        btn_clean_plan = ctk.CTkButton(
+            plan_top,
+            text="🧹 Очистить план",
+            width=120,
+            height=28,
+            fg_color="#374151",
+            hover_color="#4b5563",
+            command=self.on_clean_plan
+        )
+        btn_clean_plan.pack(side="right", padx=(6, 0))
+
+        btn_refresh_plan = ctk.CTkButton(
+            plan_top,
+            text="🔄 Обновить план",
+            width=120,
+            height=28,
+            fg_color="#272c3d",
+            hover_color="#363d54",
+            command=self.refresh_plan_view
+        )
+        btn_refresh_plan.pack(side="right")
+
+        self.plan_textbox = ctk.CTkTextbox(
+            tab_plan,
+            font=ctk.CTkFont(family="Consolas", size=12),
+            corner_radius=8,
+            fg_color=COLOR_BG_DARK,
+            text_color="#d1d5db"
+        )
+        self.plan_textbox.grid(row=1, column=0, sticky="nsew", padx=4, pady=4)
+
+        # Вкладка QA Тестировщика
+        tab_qa.grid_columnconfigure(0, weight=1)
+        tab_qa.grid_rowconfigure(1, weight=1)
+
+        qa_top = ctk.CTkFrame(tab_qa, fg_color="transparent")
+        qa_top.grid(row=0, column=0, sticky="ew", padx=6, pady=6)
+
+        self.lbl_qa_verdict = ctk.CTkLabel(
+            qa_top,
+            text="ВЕРДИКТ: ОЖИДАНИЕ ЗАПУСКА",
+            font=ctk.CTkFont(size=14, weight="bold"),
+            text_color=COLOR_TEXT_MUTED
+        )
+        self.lbl_qa_verdict.pack(side="left")
+
+        btn_refresh_qa = ctk.CTkButton(
+            qa_top,
+            text="🔄 Обновить отчёт QA",
+            width=140,
+            height=28,
+            fg_color="#272c3d",
+            hover_color="#363d54",
+            command=self.refresh_qa_report
+        )
+        btn_refresh_qa.pack(side="right")
+
+        self.qa_textbox = ctk.CTkTextbox(
+            tab_qa,
+            font=ctk.CTkFont(family="Consolas", size=12),
+            corner_radius=8,
+            fg_color=COLOR_BG_DARK,
+            text_color="#e5e7eb"
+        )
+        self.qa_textbox.grid(row=1, column=0, sticky="nsew", padx=4, pady=4)
+
+        # Вкладка Ревьюера
+        tab_review.grid_columnconfigure(0, weight=1)
+        tab_review.grid_rowconfigure(1, weight=1)
+
+        rev_top = ctk.CTkFrame(tab_review, fg_color="transparent")
+        rev_top.grid(row=0, column=0, sticky="ew", padx=6, pady=6)
+
+        self.lbl_review_verdict = ctk.CTkLabel(
+            rev_top,
+            text="ВЕРДИКТ: ОЖИДАНИЕ ЗАПУСКА",
+            font=ctk.CTkFont(size=14, weight="bold"),
+            text_color=COLOR_TEXT_MUTED
+        )
+        self.lbl_review_verdict.pack(side="left")
+
+        btn_refresh_rev = ctk.CTkButton(
+            rev_top,
+            text="🔄 Обновить отчёт",
+            width=130,
+            height=28,
+            fg_color="#272c3d",
+            hover_color="#363d54",
+            command=self.refresh_review_report
+        )
+        btn_refresh_rev.pack(side="right")
+
+        self.review_textbox = ctk.CTkTextbox(
+            tab_review,
+            font=ctk.CTkFont(family="Consolas", size=12),
+            corner_radius=8,
+            fg_color=COLOR_BG_DARK,
+            text_color="#e5e7eb"
+        )
+        self.review_textbox.grid(row=1, column=0, sticky="nsew", padx=4, pady=4)
+
+        # Вкладка Удаленного доступа
+        self._build_remote_tab(tab_remote)
+
+        # 4. НИЖНЯЯ ПАНЕЛЬ ЗАПУСКА
+        self.input_frame = ctk.CTkFrame(self.main_frame, fg_color="transparent")
+        self.input_frame.grid(row=3, column=0, sticky="ew")
+
+        self.btn_clear_input = ctk.CTkButton(
+            self.input_frame,
+            text="🧹",
+            width=40,
+            height=46,
+            corner_radius=8,
+            fg_color=COLOR_SIDEBAR,
+            hover_color="#272c3d",
+            font=ctk.CTkFont(size=14),
+            command=lambda: self.entry_goal.delete(0, "end")
+        )
+        self.btn_clear_input.pack(side="left", padx=(0, 8))
+
+        self.entry_goal = ctk.CTkEntry(
+            self.input_frame,
+            placeholder_text="Введите задачу для Claude и Gemini (например: 'Консольный текстовый редактор' или 'REST API')...",
+            height=46,
+            corner_radius=8,
+            fg_color=COLOR_SIDEBAR,
+            border_color=COLOR_CARD_BORDER,
+            font=ctk.CTkFont(size=13)
+        )
+        self.entry_goal.pack(side="left", fill="x", expand=True, padx=(0, 10))
+
+        self.btn_stop = ctk.CTkButton(
+            self.input_frame,
+            text="⏹ Прервать",
+            height=46,
+            width=110,
+            corner_radius=8,
+            font=ctk.CTkFont(weight="bold"),
+            fg_color=COLOR_DANGER,
+            hover_color="#dc2626",
+            state="disabled",
+            command=self.on_stop
+        )
+        self.btn_stop.pack(side="right")
+
+        self.btn_start = ctk.CTkButton(
+            self.input_frame,
+            text="▶ Запустить проект",
+            height=46,
+            width=170,
+            corner_radius=8,
+            font=ctk.CTkFont(weight="bold", size=14),
+            fg_color=COLOR_SUCCESS,
+            hover_color="#059669",
+            command=self.on_start
+        )
+        self.btn_start.pack(side="right", padx=(0, 10))
+
+    # =========================================================================
+    # ВКЛАДКА УДАЛЕННОГО ДОСТУПА
+    # =========================================================================
+    def _build_remote_tab(self, tab):
+        tab.grid_columnconfigure(0, weight=1)
+        tab.grid_rowconfigure(0, weight=1)
+
+        scroll = ctk.CTkScrollableFrame(tab, fg_color="transparent")
+        scroll.grid(row=0, column=0, sticky="nsew", padx=6, pady=6)
+
+        # Карточка 1: Основной вход со смартфона (HTTPS Cloudflare туннель + QR-код)
+        box_main = ctk.CTkFrame(scroll, corner_radius=10, fg_color=COLOR_CARD_BG, border_width=1, border_color=COLOR_CARD_BORDER)
+        box_main.pack(fill="x", padx=4, pady=6)
+
+        header_main = ctk.CTkFrame(box_main, fg_color="transparent")
+        header_main.pack(fill="x", padx=14, pady=(12, 6))
+
+        lbl_t1 = ctk.CTkLabel(header_main, text="📱 ВХОД СО СМАРТФОНА (ОСНОВНОЙ РЕЖИМ)", font=ctk.CTkFont(size=13, weight="bold"), text_color="#ffffff")
+        lbl_t1.pack(side="left")
+
+        self.lbl_tab_remote_status = ctk.CTkLabel(header_main, text="● Запуск защищенного туннеля...", font=ctk.CTkFont(size=12, weight="bold"), text_color=COLOR_ACCENT_BLUE)
+        self.lbl_tab_remote_status.pack(side="right")
+
+        content_main = ctk.CTkFrame(box_main, fg_color="transparent")
+        content_main.pack(fill="x", padx=14, pady=(0, 14))
+
+        # Левая колонка карточки 1
+        left_main = ctk.CTkFrame(content_main, fg_color="transparent")
+        left_main.pack(side="left", fill="both", expand=True, padx=(0, 12))
+
+        lbl_main_desc = ctk.CTkLabel(
+            left_main,
+            text="Наведите камеру любого телефона (iPhone или Android) на QR-код справа. Мобильный дашборд откроется мгновенно как по домашнему Wi-Fi, так и через мобильный интернет 4G/5G без дополнительных настроек:",
+            font=ctk.CTkFont(size=12),
+            text_color=COLOR_TEXT_MUTED,
+            wraplength=460,
+            justify="left"
+        )
+        lbl_main_desc.pack(anchor="w", pady=(0, 10))
+
+        lbl_u_title = ctk.CTkLabel(left_main, text="Ссылка для смартфона (Защищенный HTTPS):", font=ctk.CTkFont(size=11, weight="bold"), text_color=COLOR_TEXT_MUTED)
+        lbl_u_title.pack(anchor="w")
+
+        self.lbl_big_lan_url = ctk.CTkLabel(
+            left_main,
+            text="https://запуск-туннеля...",
+            font=ctk.CTkFont(size=14, weight="bold"),
+            text_color=COLOR_ACCENT_BLUE,
+            wraplength=460,
+            justify="left"
+        )
+        self.lbl_big_lan_url.pack(anchor="w", pady=(2, 10))
+
+        btn_row_main = ctk.CTkFrame(left_main, fg_color="transparent")
+        btn_row_main.pack(fill="x", pady=(0, 8))
+
+        btn_browser = ctk.CTkButton(
+            btn_row_main,
+            text="🌐 Открыть в браузере",
+            height=32,
+            font=ctk.CTkFont(size=12, weight="bold"),
+            fg_color="#2563eb",
+            hover_color="#1d4ed8",
+            command=self.on_open_remote_browser
+        )
+        btn_browser.pack(side="left", padx=(0, 8))
+
+        btn_copy = ctk.CTkButton(
+            btn_row_main,
+            text="📋 Скопировать ссылку",
+            height=32,
+            font=ctk.CTkFont(size=12),
+            fg_color="#272c3d",
+            hover_color="#363d54",
+            command=self.on_copy_remote_url
+        )
+        btn_copy.pack(side="left", padx=(0, 8))
+
+        self.btn_tunnel = ctk.CTkButton(
+            btn_row_main,
+            text="🔄 Перезапустить туннель",
+            height=32,
+            font=ctk.CTkFont(size=11),
+            fg_color="#10b981",
+            hover_color="#059669",
+            command=self.on_toggle_tunnel
+        )
+        self.btn_tunnel.pack(side="left")
+
+        # Правая колонка карточки 1 с QR-кодом
+        right_main = ctk.CTkFrame(content_main, fg_color="#121520", corner_radius=8, border_width=1, border_color=COLOR_CARD_BORDER)
+        right_main.pack(side="right", padx=(10, 0), pady=4)
+
+        qr_target = f"http://{get_best_lan_ip()}:8080"
+        self.qr_ctk_img = make_qr_image(qr_target, size=140)
+
+        if self.qr_ctk_img:
+            self.lbl_qr_preview = ctk.CTkLabel(right_main, text="", image=self.qr_ctk_img)
+            self.lbl_qr_preview.pack(padx=10, pady=(10, 4))
+        else:
+            self.lbl_qr_preview = ctk.CTkLabel(right_main, text="[QR-код]", font=ctk.CTkFont(size=12))
+            self.lbl_qr_preview.pack(padx=20, pady=20)
+
+        lbl_qr_hint = ctk.CTkLabel(right_main, text="Наведите камеру смартфона", font=ctk.CTkFont(size=10), text_color=COLOR_TEXT_MUTED)
+        lbl_qr_hint.pack(pady=(0, 8))
+
+        # Карточка 2: Прямое подключение по Wi-Fi (домашняя сеть LAN)
+        box_lan2 = ctk.CTkFrame(scroll, corner_radius=10, fg_color=COLOR_CARD_BG, border_width=1, border_color=COLOR_CARD_BORDER)
+        box_lan2.pack(fill="x", padx=4, pady=6)
+
+        header_lan2 = ctk.CTkFrame(box_lan2, fg_color="transparent")
+        header_lan2.pack(fill="x", padx=14, pady=(12, 6))
+
+        lbl_t2 = ctk.CTkLabel(header_lan2, text="🏠 ПРЯМОЕ ПОДКЛЮЧЕНИЕ ПО WI-FI (ДОМАШНЯЯ СЕТЬ LAN)", font=ctk.CTkFont(size=13, weight="bold"), text_color="#ffffff")
+        lbl_t2.pack(side="left")
+
+        content_lan2 = ctk.CTkFrame(box_lan2, fg_color="transparent")
+        content_lan2.pack(fill="x", padx=14, pady=(0, 14))
+
+        lan_ip = get_best_lan_ip()
+        self.lbl_lan_direct = ctk.CTkLabel(
+            content_lan2,
+            text=f"Прямой адрес в вашей сети Wi-Fi: http://{lan_ip}:8080 (на этом ПК: http://localhost:8080)",
+            font=ctk.CTkFont(size=12, weight="bold"),
+            text_color="#cbd5e1",
+            wraplength=460,
+            justify="left"
+        )
+        self.lbl_lan_direct.pack(anchor="w", pady=(0, 8))
+
+        lbl_lan_hint = ctk.CTkLabel(
+            content_lan2,
+            text="Используйте этот адрес, если телефон подключен к тому же Wi-Fi роутеру. Если роутер или Windows блокирует локальное подключение к порту 8080, нажмите кнопку разрешения:",
+            font=ctk.CTkFont(size=11),
+            text_color=COLOR_TEXT_MUTED,
+            wraplength=460,
+            justify="left"
+        )
+        lbl_lan_hint.pack(anchor="w", pady=(0, 10))
+
+        btn_row_lan2 = ctk.CTkFrame(content_lan2, fg_color="transparent")
+        btn_row_lan2.pack(fill="x")
+
+        btn_firewall = ctk.CTkButton(
+            btn_row_lan2,
+            text="🛡 Разрешить порт 8080 в Брандмауэре Windows",
+            height=30,
+            font=ctk.CTkFont(size=11, weight="bold"),
+            fg_color="#f59e0b",
+            hover_color="#d97706",
+            command=self.on_open_firewall
+        )
+        btn_firewall.pack(side="left", padx=(0, 8))
+
+        btn_copy_lan = ctk.CTkButton(
+            btn_row_lan2,
+            text="📋 Скопировать LAN-адрес",
+            height=30,
+            font=ctk.CTkFont(size=11),
+            fg_color="#272c3d",
+            hover_color="#363d54",
+            command=lambda: self._copy_text(f"http://{get_best_lan_ip()}:8080")
+        )
+        btn_copy_lan.pack(side="left")
+
+    def _print_welcome_banner(self):
+        self.console.insert("end", "─" * 65 + "\n")
+        self.console.insert("end", "⚡ Dual Agent Studio Pro готова к работе!\n")
+        self.console.insert("end", "   • Архитектор  : Claude Sonnet 5.5 (Автопереключение на Gemini)\n")
+        self.console.insert("end", "   • Воркер      : Gemini 3.8 Flash High\n")
+        self.console.insert("end", "   • Тестировщик : Gemini 3.8 Flash High (QA & Unittest)\n")
+        self.console.insert("end", "   • Ревьюер     : Claude Opus 5.5 (Автопереключение на Gemini)\n")
+        self.console.insert("end", "ℹ Введите цель проекта в поле внизу и нажмите «Запустить проект».\n")
+        self.console.insert("end", "─" * 65 + "\n\n")
+
+    # =========================================================================
+    # УДАЛЕННЫЙ ДОСТУП
+    # =========================================================================
+    def _auto_start_remote_server(self):
+        url = start_remote_server(8080)
+        if url:
+            self.switch_remote.select()
+            lan_url = f"http://{get_best_lan_ip()}:8080"
+            self.remote_active_url = lan_url
+            self.lbl_remote_url.configure(text=f"● Wi-Fi: {get_best_lan_ip()}:8080", text_color=COLOR_ACCENT_BLUE)
+            self.btn_open_remote.configure(state="normal")
+            if hasattr(self, "lbl_lan_direct"):
+                self.lbl_lan_direct.configure(text=f"Прямой адрес в вашей сети Wi-Fi: {lan_url} (на этом ПК: http://localhost:8080)")
+            self.log(f"✔ Удаленный веб-сервер запущен: {lan_url}")
+            # Автоматически поднимаем защищенный HTTPS-туннель для телефона
+            threading.Thread(target=self._run_tunnel_thread, daemon=True).start()
+        else:
+            self.switch_remote.deselect()
+            self.remote_active_url = ""
+            self.lbl_remote_url.configure(text="○ Выключен", text_color=COLOR_TEXT_MUTED)
+
+    def on_toggle_remote(self):
+        if self.switch_remote.get() == 1:
+            url = start_remote_server(8080)
+            if url:
+                lan_url = f"http://{get_best_lan_ip()}:8080"
+                self.remote_active_url = lan_url
+                self.lbl_remote_url.configure(text=f"● Wi-Fi: {get_best_lan_ip()}:8080", text_color=COLOR_ACCENT_BLUE)
+                self.btn_open_remote.configure(state="normal")
+                self.log(f"✔ Удаленный веб-сервер активирован: {lan_url}")
+                threading.Thread(target=self._run_tunnel_thread, daemon=True).start()
+            else:
+                self.switch_remote.deselect()
+                self.remote_active_url = ""
+                self.lbl_remote_url.configure(text="✖ Ошибка порта", text_color=COLOR_DANGER)
+        else:
+            stop_tunnel()
+            stop_remote_server()
+            self.remote_active_url = ""
+            self.lbl_remote_url.configure(text="○ Выключен", text_color=COLOR_TEXT_MUTED)
+            self.btn_open_remote.configure(state="disabled")
+            self.log("✔ Удаленный доступ остановлен")
+
+    def on_open_firewall(self):
+        msg = (
+            "Открыть входящий порт 8080 в Брандмауэре Windows?\n\n"
+            "Это снимет блокировку Windows Firewall, после чего ваш телефон "
+            "сможет свободно подключиться по локальной сети Wi-Fi.\n\n"
+            "В открывшемся окне подтвердите повышение прав (Да)."
+        )
+        if messagebox.askyesno("Брандмауэр Windows", msg):
+            self.log("🛡 Запуск открытия порта 8080 в Брандмауэре Windows через запрос UAC...")
+            ok = open_firewall_rule_elevated()
+            if ok:
+                self.log("✔ Команда открытия порта отправлена. Подтвердите окно Windows UAC на экране.")
+            else:
+                messagebox.showerror("Ошибка", "Не удалось отправить запрос на открытие порта.")
+
+    def on_toggle_tunnel(self):
+        if hasattr(self, "btn_tunnel"):
+            self.btn_tunnel.configure(text="⏳ Подключение...", state="disabled")
+        if hasattr(self, "lbl_tab_remote_status"):
+            self.lbl_tab_remote_status.configure(text="● Запуск туннеля...", text_color=COLOR_ACCENT_BLUE)
+        self.log("🌍 Запуск защищенного Cloudflare HTTPS-туннеля для телефона...")
+        stop_tunnel()
+        threading.Thread(target=self._run_tunnel_thread, daemon=True).start()
+
+    def _run_tunnel_thread(self):
+        url = start_tunnel(8080)
+        if url:
+            self.after(0, lambda: self._on_tunnel_connected(url))
+        else:
+            self.after(0, lambda: self._on_tunnel_failed())
+
+    def _on_tunnel_connected(self, url: str):
+        self.remote_active_url = url
+        self.lbl_remote_url.configure(text="● HTTPS: активен", text_color=COLOR_SUCCESS)
+        if hasattr(self, "lbl_big_lan_url"):
+            self.lbl_big_lan_url.configure(text=url, text_color=COLOR_SUCCESS)
+        if hasattr(self, "lbl_tab_remote_status"):
+            self.lbl_tab_remote_status.configure(text="● Туннель активен (Готов к подключению)", text_color=COLOR_SUCCESS)
+        if hasattr(self, "btn_tunnel"):
+            self.btn_tunnel.configure(text="🔄 Перезапустить туннель", fg_color="#10b981", state="normal")
+        self._update_qr(url)
+        self.log(f"✔ Защищенный HTTPS-туннель успешно запущен: {url}")
+        self.log("📱 Наведите камеру телефона на QR-код для мгновенного входа!")
+
+    def _on_tunnel_failed(self):
+        lan_url = f"http://{get_best_lan_ip()}:8080"
+        self.remote_active_url = lan_url
+        self.lbl_remote_url.configure(text=f"● Wi-Fi: {get_best_lan_ip()}:8080", text_color=COLOR_ACCENT_BLUE)
+        if hasattr(self, "lbl_big_lan_url"):
+            self.lbl_big_lan_url.configure(text=lan_url, text_color=COLOR_ACCENT_BLUE)
+        if hasattr(self, "lbl_tab_remote_status"):
+            self.lbl_tab_remote_status.configure(text="● Локальный Wi-Fi (LAN)", text_color=COLOR_ACCENT_BLUE)
+        if hasattr(self, "btn_tunnel"):
+            self.btn_tunnel.configure(text="🔄 Запустить туннель", fg_color="#10b981", state="normal")
+        self._update_qr(lan_url)
+        self.log(f"⚠ Внешний туннель не подключился. Доступен прямой адрес Wi-Fi: {lan_url}")
+
+    def _update_qr(self, target_url: str):
+        new_img = make_qr_image(target_url, size=140)
+        if new_img and hasattr(self, "lbl_qr_preview"):
+            self.qr_ctk_img = new_img
+            self.lbl_qr_preview.configure(image=new_img, text="")
+
+    def on_open_remote_browser(self):
+        target = getattr(self, "remote_active_url", "") or f"http://{get_best_lan_ip()}:8080"
+        webbrowser.open(target)
+
+    def on_copy_remote_url(self):
+        target = getattr(self, "remote_active_url", "") or f"http://{get_best_lan_ip()}:8080"
+        self._copy_text(target)
+
+    def _copy_text(self, text: str):
+        self.clipboard_clear()
+        self.clipboard_append(text)
+        self.log(f"✔ Ссылка скопирована: {text}")
+
+    def on_show_qr_dialog(self):
+        target_url = getattr(self, "remote_active_url", "") or f"http://{get_best_lan_ip()}:8080"
+
+        dialog = ctk.CTkToplevel(self)
+        dialog.title("QR-код для смартфона")
+        dialog.geometry("340x440")
+        dialog.resizable(False, False)
+        dialog.grab_set()
+
+        lbl_t = ctk.CTkLabel(dialog, text="Вход со смартфона", font=ctk.CTkFont(size=16, weight="bold"))
+        lbl_t.pack(pady=(16, 4))
+
+        lbl_hint = ctk.CTkLabel(
+            dialog,
+            text="Наведите камеру телефона на QR-код для мгновенного перехода в дашборд:",
+            font=ctk.CTkFont(size=11),
+            text_color=COLOR_TEXT_MUTED,
+            wraplength=280
+        )
+        lbl_hint.pack(pady=(0, 10))
+
+        qr_img = make_qr_image(target_url, size=180)
+        if qr_img:
+            lbl_qr = ctk.CTkLabel(dialog, text="", image=qr_img)
+            lbl_qr.pack(pady=4)
+
+        lbl_u = ctk.CTkLabel(dialog, text=target_url, font=ctk.CTkFont(family="Consolas", size=12, weight="bold"), text_color=COLOR_ACCENT_BLUE)
+        lbl_u.pack(pady=6)
+
+        btn_c = ctk.CTkButton(
+            dialog,
+            text="Скопировать ссылку",
+            command=lambda: [self.clipboard_clear(), self.clipboard_append(target_url), dialog.destroy()]
+        )
+        btn_c.pack(pady=4)
+
+    # =========================================================================
+    # УПРАВЛЕНИЕ СЛОТАМИ АККАУНТОВ GEMINI (АККУРАТНЫЙ ДИЗАЙН)
+    # =========================================================================
+    def update_accounts_cards(self):
+        for widget in self.accounts_container.winfo_children():
+            widget.destroy()
+
+        accounts = get_account_status()
+
+        for acc in accounts:
+            slot = acc.get("slot", 1)
+            is_active = acc.get("is_active", False)
+            is_saved = acc.get("is_saved", False)
+            name = acc.get("name", "")
+
+            border = COLOR_SUCCESS if is_active else (COLOR_ACCENT_BLUE if is_saved else COLOR_CARD_BORDER)
+            card = ctk.CTkFrame(
+                self.accounts_container,
+                corner_radius=8,
+                border_width=2 if (is_active or is_saved) else 1,
+                border_color=border,
+                fg_color=COLOR_CARD_BG
+            )
+            card.pack(side="left", padx=4, fill="both", expand=True)
+
+            top_line = ctk.CTkFrame(card, fg_color="transparent")
+            top_line.pack(fill="x", padx=10, pady=(6, 0))
+
+            badge_text = "АКТИВЕН" if is_active else ("ГОТОВ" if is_saved else "СВОБОДЕН")
+            badge_color = COLOR_SUCCESS if is_active else (COLOR_ACCENT_BLUE if is_saved else COLOR_TEXT_MUTED)
+
+            lbl_title = ctk.CTkLabel(
+                top_line,
+                text=f"Слот #{slot}",
+                font=ctk.CTkFont(size=12, weight="bold")
+            )
+            lbl_title.pack(side="left")
+
+            lbl_badge = ctk.CTkLabel(
+                top_line,
+                text=f"[{badge_text}]",
+                font=ctk.CTkFont(size=10, weight="bold"),
+                text_color=badge_color
+            )
+            lbl_badge.pack(side="right")
+
+            lbl_name = ctk.CTkLabel(
+                card,
+                text=name,
+                font=ctk.CTkFont(size=11),
+                text_color="#ffffff" if is_active else COLOR_TEXT_MUTED
+            )
+            lbl_name.pack(anchor="w", padx=10, pady=(2, 6))
+
+            btn_panel = ctk.CTkFrame(card, fg_color="transparent")
+            btn_panel.pack(fill="x", padx=8, pady=(0, 6))
+
+            if is_active:
+                lbl_cur = ctk.CTkLabel(btn_panel, text="✔ Активный", font=ctk.CTkFont(size=10, weight="bold"), text_color=COLOR_SUCCESS)
+                lbl_cur.pack(side="left", padx=4)
+
+                btn_auth = ctk.CTkButton(
+                    btn_panel,
+                    text="🔑 Войти",
+                    width=60,
+                    height=22,
+                    font=ctk.CTkFont(size=10),
+                    fg_color="#2b3145",
+                    hover_color="#373e54",
+                    command=lambda s=slot: self.on_authorize_slot(s)
+                )
+                btn_auth.pack(side="right", padx=(4, 0))
+
+                btn_ren = ctk.CTkButton(
+                    btn_panel,
+                    text="✏",
+                    width=28,
+                    height=22,
+                    fg_color="#2b3145",
+                    hover_color="#373e54",
+                    command=lambda s=slot, n=name: self.on_rename_slot(s, n)
+                )
+                btn_ren.pack(side="right")
+
+            elif is_saved:
+                btn_pick = ctk.CTkButton(
+                    btn_panel,
+                    text="Выбрать",
+                    width=75,
+                    height=22,
+                    font=ctk.CTkFont(size=11, weight="bold"),
+                    fg_color="#2563eb",
+                    hover_color="#1d4ed8",
+                    command=lambda s=slot: self.on_switch_slot(s)
+                )
+                btn_pick.pack(side="left", padx=(0, 4))
+
+                btn_auth = ctk.CTkButton(
+                    btn_panel,
+                    text="🔑 Войти",
+                    width=60,
+                    height=22,
+                    font=ctk.CTkFont(size=10),
+                    fg_color="#2b3145",
+                    hover_color="#373e54",
+                    command=lambda s=slot: self.on_authorize_slot(s)
+                )
+                btn_auth.pack(side="left", padx=(0, 4))
+
+                btn_ren = ctk.CTkButton(
+                    btn_panel,
+                    text="✏",
+                    width=26,
+                    height=22,
+                    font=ctk.CTkFont(size=10),
+                    fg_color="#2b3145",
+                    hover_color="#373e54",
+                    command=lambda s=slot, n=name: self.on_rename_slot(s, n)
+                )
+                btn_ren.pack(side="left", padx=(0, 4))
+
+                btn_del = ctk.CTkButton(
+                    btn_panel,
+                    text="Очистить",
+                    width=60,
+                    height=22,
+                    font=ctk.CTkFont(size=10),
+                    fg_color="#374151",
+                    hover_color="#4b5563",
+                    command=lambda s=slot: self.on_clear_slot(s)
+                )
+                btn_del.pack(side="right")
+            else:
+                btn_save = ctk.CTkButton(
+                    btn_panel,
+                    text="+ Сохранить сюда",
+                    width=120,
+                    height=22,
+                    font=ctk.CTkFont(size=11),
+                    fg_color="#374151",
+                    hover_color="#4b5563",
+                    command=lambda s=slot: self.on_save_slot(s)
+                )
+                btn_save.pack(side="left")
+
+    def on_switch_slot(self, slot: int):
+        success = switch_account(slot)
+        if success:
+            self.update_accounts_cards()
+            self.log(f"✔ Активный слот переключен на #{slot}")
+        else:
+            messagebox.showerror("Ошибка", f"Не удалось переключиться на Слот #{slot}")
+
+    def on_authorize_slot(self, slot: int):
+        msg = f"Открыть окно авторизации Google для Слота #{slot}?\n\nВ открывшемся окне браузера выберите ваш аккаунт Google. После завершения авторизация сохранится в этот слот."
+        if messagebox.askyesno("Авторизация Google", msg):
+            self.log(f"🔑 Запуск авторизации Google для Слота #{slot}...")
+            threading.Thread(target=self._run_authorize_thread, args=(slot,), daemon=True).start()
+
+    def _run_authorize_thread(self, slot: int):
+        authorize_slot_interactive(slot)
+        self.after(500, self.update_accounts_cards)
+        self.after(500, lambda: self.log(f"✔ Авторизация для Слота #{slot} обновлена"))
+
+    def on_save_slot(self, slot: int):
+        email = get_current_email()
+        prompt_text = f"Привязать текущий профиль '{email}' к Слоту #{slot}?" if email else f"Сохранить текущую авторизацию в Слот #{slot}?"
+        if messagebox.askyesno("Сохранить слот", prompt_text):
+            success = save_current_account(slot)
+            if success:
+                self.update_accounts_cards()
+                self.log(f"✔ Авторизация успешно сохранена в Слот #{slot}")
+            else:
+                messagebox.showwarning("Внимание", "Файл авторизации oauth_creds.json не найден.")
+
+    def on_clear_slot(self, slot: int):
+        if messagebox.askyesno("Очистить слот", f"Удалить профиль из Слота #{slot}?"):
+            delete_slot(slot)
+            self.update_accounts_cards()
+            self.log(f"✔ Слот #{slot} очищен")
+
+    def on_rename_slot(self, slot: int, old_name: str):
+        new_name = simpledialog.askstring("Переименовать слот", f"Введите название для Слота #{slot}:", initialvalue=old_name)
+        if new_name and new_name.strip():
+            rename_slot(slot, new_name.strip())
+            self.update_accounts_cards()
+            self.log(f"✔ Слот #{slot} переименован в '{new_name.strip()}'")
+
+    def on_rotate(self):
+        new_slot = rotate_to_next_account()
+        self.update_accounts_cards()
+        self.log(f"↻ Выполнена ротация слотов (активен Слот #{new_slot})")
+
+    # =========================================================================
+    # УПРАВЛЕНИЕ ЭТАПАМИ (PIPELINE STEP TRACKER)
+    # =========================================================================
+    def reset_pipeline_steps(self):
+        for col in range(4):
+            self.step_widgets[col]["frame"].configure(border_color=COLOR_CARD_BORDER, border_width=1)
+            self.step_widgets[col]["status"].configure(text="○ Ожидание", text_color=COLOR_TEXT_MUTED)
+        self.progress_bar.set(0.0)
+
+    def set_step_active(self, step_idx: int):
+        for col in range(step_idx):
+            self.step_widgets[col]["frame"].configure(border_color=COLOR_SUCCESS, border_width=2)
+            self.step_widgets[col]["status"].configure(text="Готово ✓", text_color=COLOR_SUCCESS)
+
+        self.step_widgets[step_idx]["frame"].configure(border_color=COLOR_ACCENT_BLUE, border_width=2)
+        self.step_widgets[step_idx]["status"].configure(text="● Выполняется...", text_color=COLOR_ACCENT_BLUE)
+        self.progress_bar.set((step_idx + 0.3) / 4.0)
+
+    def set_step_done(self, step_idx: int):
+        self.step_widgets[step_idx]["frame"].configure(border_color=COLOR_SUCCESS, border_width=2)
+        self.step_widgets[step_idx]["status"].configure(text="Готово ✓", text_color=COLOR_SUCCESS)
+        self.progress_bar.set((step_idx + 1) / 4.0)
+
+    def set_step_failed(self, step_idx: int):
+        self.step_widgets[step_idx]["frame"].configure(border_color=COLOR_DANGER, border_width=2)
+        self.step_widgets[step_idx]["status"].configure(text="Ошибка ✗", text_color=COLOR_DANGER)
+
+    # =========================================================================
+    # КНОПКИ ДЕЙСТВИЙ И КРАСИВЫЙ ФОРМАТИРОВАННЫЙ ВЫВОД
+    # =========================================================================
+    def log(self, text: str):
+        cleaned = text.strip()
+        if not cleaned:
+            self.console.insert("end", "\n")
+            self.console.see("end")
+            return
+
+        if any(marker in cleaned for marker in ["[PHASE:", "[TASK_START:", "[TASK_DONE:"]):
+            return
+
+        if cleaned.startswith("[+]"):
+            cleaned = "✔ " + cleaned[3:].strip()
+        elif cleaned.startswith("[-]"):
+            cleaned = "✖ " + cleaned[3:].strip()
+        elif cleaned.startswith("[*]"):
+            cleaned = "ℹ " + cleaned[3:].strip()
+        elif cleaned.startswith("[!]"):
+            cleaned = "⚠ " + cleaned[3:].strip()
+
+        if cleaned.startswith("===") or cleaned.startswith("---") or cleaned.startswith("───"):
+            cleaned = "─" * 60
+
+        self.console.insert("end", cleaned + "\n")
+        self.console.see("end")
+
+    def on_clear_log(self):
+        self.console.delete("1.0", "end")
+        self._print_welcome_banner()
+
+    def on_copy_log(self):
+        text = self.console.get("1.0", "end").strip()
+        self.clipboard_clear()
+        self.clipboard_append(text)
+        self.btn_copy_log.configure(text="✓ Скопировано!", fg_color=COLOR_SUCCESS)
+        self.after(1500, lambda: self.btn_copy_log.configure(text="📋 Скопировать лог", fg_color="#1f2433"))
+
+    def on_open_folder(self):
+        try:
+            if sys.platform == "win32":
+                os.startfile(".")
+            else:
+                subprocess.Popen(["xdg-open", "."])
+            self.log("✔ Папка проекта открыта в Проводнике")
+        except Exception as e:
+            self.log(f"✖ Не удалось открыть папку: {e}")
+
+    def on_new_project(self):
+        if self.current_process is not None:
+            messagebox.showwarning("Внимание", "Сейчас выполняется проект. Сначала остановите его.")
+            return
+
+        self.entry_goal.delete(0, "end")
+        self.reset_pipeline_steps()
+        self.status_badge.configure(text="● Готов к запуску", text_color=COLOR_SUCCESS)
+        self.lbl_review_verdict.configure(text="ВЕРДИКТ: ОЖИДАНИЕ ЗАПУСКА", text_color=COLOR_TEXT_MUTED)
+        self.lbl_qa_verdict.configure(text="ВЕРДИКТ: ОЖИДАНИЕ ЗАПУСКА", text_color=COLOR_TEXT_MUTED)
+        self.on_clear_log()
+
+        # Очищаем план, отчет QA и отчет ревьюера
+        with open("plan.json", "w", encoding="utf-8") as f:
+            json.dump({"project_goal": "", "tasks": []}, f, indent=2)
+        with open("qa_report.txt", "w", encoding="utf-8") as f:
+            f.write("Тестировщик : Ожидание запуска\nВердикт     : ОЖИДАНИЕ ЗАПУСКА\n────────────────────────────────────────────────────────────\nОтчёт QA ещё не сформирован. После генерации кода тестировщик Gemini 3.8 Flash High запустит unittest и проведёт анализ покрытия.\n")
+        with open("review_report.txt", "w", encoding="utf-8") as f:
+            f.write("Ревьюер : Ожидание запуска\nВердикт : ОЖИДАНИЕ ЗАПУСКА\n────────────────────────────────────────────────────────────\nОтчёт ревьюера ещё не сформирован.\n")
+
+        self.refresh_plan_view()
+        self.refresh_qa_report()
+        self.refresh_review_report()
+        self.tabview.set("💻 Терминал & Логи")
+        self.log("ℹ Создана новая рабочая область. Введите задачу в поле внизу.")
+
+    def on_clean_plan(self):
+        """Очищает plan.json и сбрасывает цель проекта."""
+        with open("plan.json", "w", encoding="utf-8") as f:
+            json.dump({"project_goal": "", "tasks": []}, f, indent=2)
+        with open("qa_report.txt", "w", encoding="utf-8") as f:
+            f.write("Тестировщик : Ожидание запуска\nВердикт     : ОЖИДАНИЕ ЗАПУСКА\n────────────────────────────────────────────────────────────\nОтчёт QA ещё не сформирован. После генерации кода тестировщик Gemini 3.8 Flash High запустит unittest и проведёт анализ покрытия.\n")
+        with open("review_report.txt", "w", encoding="utf-8") as f:
+            f.write("Ревьюер : Ожидание запуска\nВердикт : ОЖИДАНИЕ ЗАПУСКА\n────────────────────────────────────────────────────────────\nОтчёт ревьюера ещё не сформирован.\n")
+        self.entry_goal.delete(0, "end")
+        self.refresh_plan_view()
+        self.refresh_qa_report()
+        self.refresh_review_report()
+        self.log("✔ План и цель проекта полностью очищены")
+
+    def refresh_plan_view(self):
+        """Форматирует plan.json в структурированные карточки задач без сплошного текста."""
+        if not os.path.exists("plan.json"):
+            self.lbl_plan_goal.configure(text="Цель: не задана (введите задачу внизу)")
+            self.plan_textbox.delete("1.0", "end")
+            self.plan_textbox.insert("end", "План пуст. Введите цель нового проекта внизу и нажмите «Запустить проект».")
+            return
+
+        try:
+            with open("plan.json", "r", encoding="utf-8") as f:
+                plan = json.load(f)
+            goal = plan.get("project_goal", "").strip()
+
+            if not goal:
+                self.lbl_plan_goal.configure(text="Цель: не задана (введите задачу внизу)")
+                self.plan_textbox.delete("1.0", "end")
+                self.plan_textbox.insert("end", "План пуст. Введите цель нового проекта внизу и нажмите «Запустить проект».")
+                return
+
+            self.lbl_plan_goal.configure(text=f"Цель: {goal[:60]}...")
+
+            self.plan_textbox.delete("1.0", "end")
+            self.plan_textbox.insert("end", f"┌─────────────────────────────────────────────────────────────\n")
+            self.plan_textbox.insert("end", f"│ АРХИТЕКТУРНЫЙ ПЛАН (Claude Sonnet 5.5 + Gemini 3.8 Flash High)\n")
+            self.plan_textbox.insert("end", f"│ Цель: {goal}\n")
+            self.plan_textbox.insert("end", f"└─────────────────────────────────────────────────────────────\n\n")
+
+            tasks = plan.get("tasks", [])
+            if not tasks:
+                self.plan_textbox.insert("end", "В плане пока нет задач.\n")
+                return
+
+            for t in tasks:
+                tid = t.get("id", "?")
+                target = t.get("target_file", "")
+                raw_desc = t.get("description", "")
+                exists = os.path.exists(target)
+                status_str = "СОЗДАН ✓" if exists else "ОЖИДАЕТ..."
+
+                self.plan_textbox.insert("end", f"┌─ Задача #{tid} [{status_str}]\n")
+                self.plan_textbox.insert("end", f"│ Целевой файл : {target}\n")
+                self.plan_textbox.insert("end", f"│ Спецификация :\n")
+
+                wrapped_lines = textwrap.wrap(raw_desc, width=82)
+                for line in wrapped_lines:
+                    self.plan_textbox.insert("end", f"│   {line}\n")
+                self.plan_textbox.insert("end", f"└─────────────────────────────────────────────────────────────\n\n")
+
+        except Exception as e:
+            self.plan_textbox.delete("1.0", "end")
+            self.plan_textbox.insert("end", f"Ошибка чтения plan.json: {e}")
+
+    def refresh_qa_report(self):
+        if not os.path.exists("qa_report.txt"):
+            self.lbl_qa_verdict.configure(text="ВЕРДИКТ: ОЖИДАНИЕ ЗАПУСКА", text_color=COLOR_TEXT_MUTED)
+            self.qa_textbox.delete("1.0", "end")
+            self.qa_textbox.insert("end", "Отчёт тестировщика ещё не сформирован.\nПосле генерации кода тестировщик Gemini 3.8 Flash High запустит unittest и проведёт анализ покрытия.")
+            return
+
+        try:
+            with open("qa_report.txt", "r", encoding="utf-8") as f:
+                content = f.read()
+
+            if "ВСЕ ТЕСТЫ ПРОЙДЕНЫ (OK)" in content or "ТЕСТЫ ПРОЙДЕНЫ" in content:
+                self.lbl_qa_verdict.configure(text="ВЕРДИКТ: ТЕСТЫ ПРОЙДЕНЫ (OK) ✓", text_color=COLOR_SUCCESS)
+            elif "ЕСТЬ ОШИБКИ" in content or "FAIL" in content or "ERROR" in content:
+                self.lbl_qa_verdict.configure(text="ВЕРДИКТ: ОБНАРУЖЕНЫ ОШИБКИ ✗", text_color=COLOR_DANGER)
+            else:
+                self.lbl_qa_verdict.configure(text="ВЕРДИКТ: ОЖИДАНИЕ ЗАПУСКА", text_color=COLOR_TEXT_MUTED)
+
+            self.qa_textbox.delete("1.0", "end")
+            self.qa_textbox.insert("end", content)
+        except Exception as e:
+            self.qa_textbox.delete("1.0", "end")
+            self.qa_textbox.insert("end", f"Ошибка чтения отчета QA: {e}")
+
+    def refresh_review_report(self):
+        if not os.path.exists("review_report.txt"):
+            self.lbl_review_verdict.configure(text="ВЕРДИКТ: ОЖИДАНИЕ ЗАПУСКА", text_color=COLOR_TEXT_MUTED)
+            self.review_textbox.delete("1.0", "end")
+            self.review_textbox.insert("end", "Отчёт ревьюера ещё не сформирован.\nПосле завершения работы воркера Ревьюер проведёт аудит качества.")
+            return
+
+        try:
+            with open("review_report.txt", "r", encoding="utf-8") as f:
+                content = f.read()
+
+            if "ИТОГОВЫЙ ВЕРДИКТ: ПРИНЯТО" in content or "ВЕРДИКТ: ПРИНЯТО" in content:
+                self.lbl_review_verdict.configure(text="ВЕРДИКТ: ПРИНЯТО ✓", text_color=COLOR_SUCCESS)
+            elif "ИТОГОВЫЙ ВЕРДИКТ: ОТКЛОНЕНО" in content or "ВЕРДИКТ: ОТКЛОНЕНО" in content:
+                self.lbl_review_verdict.configure(text="ВЕРДИКТ: ОТКЛОНЕНО ✗", text_color=COLOR_DANGER)
+            else:
+                self.lbl_review_verdict.configure(text="ВЕРДИКТ: ОЖИДАНИЕ ЗАПУСКА", text_color=COLOR_TEXT_MUTED)
+
+            self.review_textbox.delete("1.0", "end")
+            self.review_textbox.insert("end", content)
+        except Exception as e:
+            self.review_textbox.delete("1.0", "end")
+            self.review_textbox.insert("end", f"Ошибка чтения отчета: {e}")
+
+    # =========================================================================
+    # ЗАПУСК И ОСТАНОВКА ПРОЕКТА
+    # =========================================================================
+    def on_start(self):
+        goal = self.entry_goal.get().strip()
+        if not goal:
+            messagebox.showwarning("Внимание", "Введите цель проекта в поле внизу перед запуском!")
+            return
+
+        arch_sel = self.opt_architect.get()
+        if "Gemini" in arch_sel:
+            architect_arg = "gemini"
+        elif "Claude" in arch_sel and "Авто" not in arch_sel:
+            architect_arg = "claude"
+        else:
+            architect_arg = "auto"
+
+        qa_sel = self.opt_qa.get()
+        qa_arg = "gemini" if "Gemini" in qa_sel else "claude"
+
+        rev_sel = self.opt_reviewer.get()
+        if "Gemini" in rev_sel:
+            reviewer_arg = "gemini"
+        elif "Claude" in rev_sel and "Авто" not in rev_sel:
+            reviewer_arg = "claude"
+        else:
+            reviewer_arg = "auto"
+
+        self.btn_start.configure(state="disabled", text="⏳ Выполняется...")
+        self.btn_stop.configure(state="normal")
+        self.status_badge.configure(text="● Конвейер в работе...", text_color=COLOR_ACCENT_BLUE)
+
+        self.reset_pipeline_steps()
+        self.tabview.set("💻 Терминал & Логи")
+
+        self.pipeline_thread = threading.Thread(
+            target=self._run_pipeline,
+            args=(goal, architect_arg, qa_arg, reviewer_arg),
+            daemon=True
+        )
+        self.pipeline_thread.start()
+
+    def on_stop(self):
+        if self.current_process and self.current_process.poll() is None:
+            self.log("\n⚠ Принудительная остановка конвейера пользователем...")
+            try:
+                if sys.platform == "win32":
+                    subprocess.run(
+                        ["taskkill", "/PID", str(self.current_process.pid), "/T", "/F"],
+                        capture_output=True,
+                        text=True
+                    )
+                else:
+                    self.current_process.kill()
+            except Exception as e:
+                self.log(f"✖ Ошибка при остановке: {e}")
+        self._on_pipeline_finished(success=False, interrupted=True)
+
+    def _run_pipeline(self, goal: str, architect: str, qa_model: str, reviewer: str):
+        self.after(0, lambda: self.log(
+            "\n" + "─" * 45 + "\n"
+            f"🚀 Запуск проекта: '{goal}'\n"
+            f"   • Архитектор  : Claude Sonnet 5.5 (режим: {architect})\n"
+            f"   • Воркер      : Gemini 3.8 Flash High\n"
+            f"   • Тестировщик : Gemini 3.8 Flash High (QA)\n"
+            f"   • Ревьюер     : Claude Opus 5.5 (режим: {reviewer})\n"
+            + "─" * 45 + "\n"
+        ))
+
+        cmd = [
+            get_python_interpreter(),
+            os.path.join(APP_DIR, "orchestrator.py"),
+            goal,
+            "--architect",
+            architect,
+            "--qa",
+            qa_model,
+            "--reviewer",
+            reviewer
+        ]
+
+        try:
+            self.current_process = subprocess.Popen(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                encoding="utf-8",
+                cwd=APP_DIR
+            )
+
+            for line in self.current_process.stdout:
+                clean_line = line.rstrip()
+                self.after(0, lambda l=clean_line: self._handle_pipeline_output(l))
+
+            self.current_process.wait()
+            ret_code = self.current_process.returncode
+            success = (ret_code == 0)
+        except Exception as e:
+            self.after(0, lambda err=e: self.log(f"✖ Ошибка конвейера: {err}"))
+            success = False
+        finally:
+            self.current_process = None
+            self.after(0, lambda: self._on_pipeline_finished(success=success, interrupted=False))
+
+    def _handle_pipeline_output(self, line: str):
+        if "[PHASE:PLANNING]" in line:
+            self.set_step_active(0)
+            self.status_badge.configure(text="● Архитектура (Claude Sonnet 5.5)...", text_color=COLOR_ACCENT_BLUE)
+            return
+        elif "[PHASE:GENERATION]" in line:
+            self.set_step_done(0)
+            self.set_step_active(1)
+            self.status_badge.configure(text="● Генерация (Gemini 3.8 Flash High)...", text_color=COLOR_ACCENT_BLUE)
+            self.refresh_plan_view()
+            return
+        elif "[TASK_START:" in line:
+            return
+        elif "[TASK_DONE:" in line:
+            self.refresh_plan_view()
+            return
+        elif "[PHASE:QA]" in line:
+            self.set_step_done(1)
+            self.set_step_active(2)
+            self.status_badge.configure(text="● Тестирование (QA: Gemini 3.8 Flash High)...", text_color=COLOR_ACCENT_BLUE)
+            return
+        elif "[PHASE:REVIEW]" in line:
+            self.set_step_done(2)
+            self.set_step_active(3)
+            self.status_badge.configure(text="● Аудит качества (Claude Opus 5.5)...", text_color=COLOR_ACCENT_BLUE)
+            self.refresh_qa_report()
+            return
+        elif "[PHASE:COMPLETE:APPROVED]" in line:
+            self.set_step_done(3)
+            self.progress_bar.set(1.0)
+            self.status_badge.configure(text="● Проект успешно принят!", text_color=COLOR_SUCCESS)
+            self.refresh_qa_report()
+            self.refresh_review_report()
+            self.refresh_plan_view()
+            return
+        elif "[PHASE:COMPLETE:REJECTED]" in line:
+            self.set_step_failed(3)
+            self.status_badge.configure(text="● Отклонено ревьюером", text_color=COLOR_DANGER)
+            self.refresh_qa_report()
+            self.refresh_review_report()
+            return
+
+        self.log(line)
+
+    def _on_pipeline_finished(self, success: bool, interrupted: bool = False):
+        self.btn_start.configure(state="normal", text="▶ Запустить проект")
+        self.btn_stop.configure(state="disabled")
+        self.update_accounts_cards()
+        self.refresh_plan_view()
+        self.refresh_qa_report()
+        self.refresh_review_report()
+
+        if interrupted:
+            self.status_badge.configure(text="● Работа прервана", text_color=COLOR_DANGER)
+        elif success:
+            self.status_badge.configure(text="● Проект завершен успешно", text_color=COLOR_SUCCESS)
+
+if __name__ == "__main__":
+    app = DualAgentApp()
+    app.mainloop()

@@ -1,0 +1,56 @@
+# Python & Bytecode
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+
+# Virtual Environment
+.venv/
+venv/
+env/
+ENV/
+env.bak/
+venv.bak/
+
+# PyInstaller & Build artifacts
+build/
+dist/
+*.manifest
+*.spec.bak
+
+# Large Executables & Binaries (distributed via GitHub Releases)
+*.exe
+*.dll
+*.pyd
+
+# Private Credentials, Tokens & Personal Data (CRITICAL)
+.env
+.env.*
+*.env
+oauth_creds.json
+google_accounts.json
+accounts_meta.json
+accounts.json
+*secret*
+*credential*
+*token*
+
+# Logs & Temporary crash dumps
+*.log
+exe_err.log
+exe_out.log
+app_crash.log
+
+# Operating System & IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+Thumbs.db
+.DS_Store
+
+# Local archives and generated task outputs
+_archive_calculator/
+scratch/

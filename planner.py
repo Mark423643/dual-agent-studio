@@ -1,0 +1,209 @@
+import json
+import subprocess
+import sys
+import os
+import time
+from account_manager import rotate_to_next_account
+
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8")
+
+def generate_plan_with_claude(user_goal: str, allow_fallback: bool = False) -> dict | None: 
+    print(f"\n[Архитектор] Claude Sonnet 5.5 проектирует архитектуру задачи: '{user_goal}'...")
+
+    prompt = (
+        f"Ты главный архитектор ПО. Цель проекта: {user_goal}.\n"
+        f"Декомпозируй эту задачу на конкретные шаги реализации кода (TDD подход).\n"
+        f"Ответь СТРОГО валидным JSON без лишних слов и без ```json блоков:\n"
+        f"{{\n"
+        f'  "project_goal": "{user_goal}",\n'
+        f'  "tasks": [\n'
+        f'    {{"id": 1, "description": "...", "target_file": "..."}}\n'
+        f"  ]\n"
+        f"}}"
+    )
+
+    cmd = [
+        "claude", 
+        "-p", 
+        prompt,
+        "--model",
+        "sonnet",
+        "--dangerously-skip-permissions",
+        "--effort",
+        "medium"
+    ]
+
+    clean_env = os.environ.copy()
+    clean_env.pop("ANTHROPIC_BASE_URL", None)
+    
+    start_time = time.time()
+
+    try:
+        process = subprocess.Popen(
+            cmd, 
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            stdin=subprocess.DEVNULL,
+            env=clean_env,
+            creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+        )
+    except Exception as e:
+        print(f"\n[Ошибка] Не удалось запустить Claude CLI: {e}")
+        if allow_fallback:
+            return None
+        sys.exit(1)
+
+    while process.poll() is None:
+        elapsed = int(time.time() - start_time)
+        print(f"\r[Архитектор] Claude Sonnet 5.5 планирует архитектуру... Прошло: {elapsed} сек", end="", flush=True)
+        time.sleep(1)
+    
+    stdout, _ = process.communicate()
+    total_time = int(time.time() - start_time)
+
+    if process.returncode != 0:
+        err_text = str(stdout).lower()
+        if any(k in err_text for k in ["limit", "quota", "429", "resets", "exceeded"]):
+            if any(w in err_text for w in ["week", "weekly"]):
+                print("\n[Лимит] Недельный лимит Claude Sonnet 5.5 исчерпан")
+            else:
+                print("\n[Лимит] 5-часовой лимит Claude Sonnet 5.5 исчерпан")
+        else:
+            print(f"\n[Ошибка] Вызов Claude Sonnet 5.5 завершился с кодом: {process.returncode}")
+        print(stdout)
+        if allow_fallback:
+            return None
+        sys.exit(1)
+    
+    raw = stdout.strip()
+
+    if raw.startswith("```"):
+        lines = raw.splitlines()
+        raw = "\n".join(lines[1:-1]).strip()
+
+    try:
+        plan = json.loads(raw)
+    except json.JSONDecodeError as e:
+        print(f"\n[Ошибка] Claude Sonnet 5.5 вернул невалидный JSON: {e}")
+        print("Ответ модели:\n", raw)
+        if allow_fallback:
+            return None
+        sys.exit(1)
+
+    with open("plan.json", "w", encoding="utf-8") as f:
+        json.dump(plan, f, ensure_ascii=False, indent=2)
+
+    print(f"\n[Успешно] Архитектурный план сформирован Claude Sonnet 5.5 за {total_time} сек")
+    return plan
+
+def generate_plan_with_gemini(user_goal: str, model: str = "gemini-3.8-flash-high") -> dict:
+    print(f"\n[Архитектор] Gemini 3.8 Flash High проектирует задачу: '{user_goal}'...")
+
+    prompt = (
+        f"Ты главный системный архитектор ПО. Цель проекта: {user_goal}.\n"
+        f"Декомпозируй эту задачу на конкретные, изолированные шаги реализации кода (TDD подход).\n"
+        f"Ответь СТРОГО валидным JSON без вступительного текста, без пояснений и без ```json блоков:\n"
+        f"{{\n"
+        f'  "project_goal": "{user_goal}",\n'
+        f'  "tasks": [\n'
+        f'    {{"id": 1, "description": "подробная спецификация задачи", "target_file": "путь/к/файлу.py"}}\n'
+        f"  ]\n"
+        f"}}"
+    )
+
+    cmd = [
+        "agy",
+        "-p",
+        prompt,
+        "--model",
+        model,
+        "--dangerously-skip-permissions"
+    ]
+
+    for attempt in range(3):
+        start_time = time.time()
+        startupinfo = subprocess.STARTUPINFO() if sys.platform == "win32" else None
+        if startupinfo:
+            startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+            startupinfo.wShowWindow = 0
+
+        try:
+            process = subprocess.Popen(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                stdin=subprocess.DEVNULL,
+                text=True,
+                encoding="utf-8",
+                startupinfo=startupinfo,
+                creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+            )
+        except Exception as e:
+            print(f"\n[Ошибка] Сбой запуска agy CLI: {e}")
+            sys.exit(1)
+
+        while process.poll() is None:
+            elapsed = int(time.time() - start_time)
+            print(f"\r[Архитектор] Gemini 3.8 Flash High составляет план... Прошло: {elapsed} сек", end="", flush=True)
+            time.sleep(1)
+
+        stdout, _ = process.communicate()
+        total_time = int(time.time() - start_time)
+
+        if process.returncode == 0:
+            raw = stdout.strip()
+            if "```" in raw:
+                first = raw.find("```")
+                last = raw.rfind("```")
+                block = raw[first:last].split("\n", 1)[1] if "\n" in raw[first:last] else raw[first+3:last]
+                raw = block.strip()
+
+            try:
+                plan = json.loads(raw)
+                with open("plan.json", "w", encoding="utf-8") as f:
+                    json.dump(plan, f, ensure_ascii=False, indent=2)
+                print(f"\n[Успешно] Архитектурный план сформирован Gemini 3.8 Flash High за {total_time} сек")
+                return plan
+            except json.JSONDecodeError as e:
+                print(f"\n[Ошибка] Gemini 3.8 Flash High вернул невалидный JSON: {e}")
+                if attempt == 2:
+                    sys.exit(1)
+        else:
+            err_text = str(stdout).lower()
+            print(f"\n[Ошибка] Вызов Gemini 3.8 Flash High завершился с кодом: {process.returncode}")
+            if any(k in err_text for k in ["429", "quota", "exhausted", "limit", "resource"]):
+                print("\n[Ротация] Лимит слота исчерпан, выполняю переключение аккаунта...")
+                rotate_to_next_account()
+                time.sleep(1)
+                continue
+            else:
+                print(stdout)
+                break
+
+    sys.exit(1)
+
+def generate_plan(user_goal: str, architect: str = "auto") -> dict:
+    mode = architect.lower().strip()
+    if mode in ["gemini", "gemini-3.8-flash-high", "gemini-flash"]:
+        return generate_plan_with_gemini(user_goal)
+    elif mode in ["claude", "claude-sonnet"]:
+        return generate_plan_with_claude(user_goal, allow_fallback=False)
+    else:  # auto
+        plan = generate_plan_with_claude(user_goal, allow_fallback=True)
+        if plan is not None:
+            return plan
+        print("\n[Внимание] Claude Sonnet 5.5 недоступен (лимит исчерпан или подписка истекла)")
+        print("[Резерв] Автоматическое переключение на Архитектора: Gemini 3.8 Flash High")
+        return generate_plan_with_gemini(user_goal)
+
+if __name__ == "__main__":
+    if len(sys.argv) > 1 and sys.argv[1].strip():
+        goal = sys.argv[1].strip()
+        arch = sys.argv[2] if len(sys.argv) > 2 else "auto"
+        generate_plan(goal, architect=arch)
+    else:
+        print("✖ Ошибка: Укажите цель проекта в аргументах команды.")
+        sys.exit(1)
