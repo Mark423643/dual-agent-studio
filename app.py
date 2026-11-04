@@ -11,7 +11,7 @@ from tkinter import messagebox, simpledialog
 import customtkinter as ctk
 from PIL import Image
 
-# 1. Аппаратная поддержка высокой четкости DPI Windows 11 (ClearType, устраняет замыленность шрифтов)
+# 1. Аппаратная поддержка высокой четкости DPI Windows (ClearType Subpixel Rendering)
 if sys.platform == "win32":
     import ctypes
     try:
@@ -70,29 +70,28 @@ sys.excepthook = log_uncaught_exception
 ctk.set_appearance_mode("dark")
 ctk.set_default_color_theme("blue")
 
-# Современная премиальная дизайн-система (Linear / Fluent 2 Dark Mode - максимальная четкость и комфорт для глаз)
-COLOR_BG_DARK = "#0d0f15"         # Глубокий матовый фон (без синевы и бликов)
-COLOR_SIDEBAR = "#131620"         # Благородный сайдбар
-COLOR_CARD_BG = "#171a26"         # Мягкие карточки
-COLOR_CARD_BORDER = "#222738"     # Тонкая 1px рамка
-COLOR_CARD_HOVER = "#1d2232"      # Спокойный ховер
-COLOR_ACCENT_PRIMARY = "#6366f1"   # Индиго Claude / Modern AI
-COLOR_ACCENT_HOVER = "#4f46e5"
+# Премиальная палитра Studio Pro (Linear / Fluent Dark - кристальная четкость и комфорт)
+COLOR_BG_DARK = "#0d0f15"         # Глубокий матовый фон
+COLOR_SIDEBAR = "#131620"         # Сайдбар
+COLOR_CARD_BG = "#171a26"         # Поверхности карточек
+COLOR_CARD_BORDER = "#23293d"     # Спокойная тонкая 1px рамка
+COLOR_CARD_HOVER = "#1c2132"      # Мягкий ховер
+COLOR_ACCENT_PRIMARY = "#4f46e5"   # Благородный Индиго (Claude / Modern IDE)
+COLOR_ACCENT_HOVER = "#4338ca"
 COLOR_SUCCESS = "#10b981"         # Мягкий изумрудный
-COLOR_SUCCESS_BG = "#064e3b"
+COLOR_SUCCESS_BG = "#0f231f"
 COLOR_WARNING = "#f59e0b"         # Теплый янтарь
 COLOR_DANGER = "#f43f5e"          # Коралловый роуз
-COLOR_TEXT_PRIMARY = "#f8fafc"    # Чистый белый текст (высокая четкость)
-COLOR_TEXT_SECONDARY = "#cbd5e1"  # Светло-серебристый текст (легко читается)
-COLOR_TEXT_MUTED = "#78829d"      # Спокойный серый для подписей (не грязный)
+COLOR_TEXT_PRIMARY = "#f8fafc"    # Белый текст высокой четкости
+COLOR_TEXT_SECONDARY = "#cbd5e1"  # Светло-серебристый текст
+COLOR_TEXT_MUTED = "#828ea8"      # Четкий спокойный серый для подписей
 COLOR_INPUT_BG = "#0e111a"        # Поля ввода
-COLOR_INPUT_BORDER = "#222738"
-COLOR_CONSOLE_BG = "#0a0c12"      # Терминал
+COLOR_INPUT_BORDER = "#23293d"
+COLOR_CONSOLE_BG = "#090b10"      # Фон консоли
 
-# Типографика Windows 11 (ClearType Subpixel Rendering)
-FONT_UI = "Segoe UI Variable Text"
-FONT_TITLE = "Segoe UI Variable Display"
-FONT_CODE = "Cascadia Code"
+# Нативные шрифты Windows (Чистый TrueType Segoe UI с ClearType сглаживанием)
+FONT_FAMILY = "Segoe UI"
+FONT_CODE_FAMILY = "Cascadia Code"
 
 def make_qr_image(url: str, size: int = 150):
     try:
@@ -128,7 +127,22 @@ class DualAgentApp(ctk.CTk):
         self._secondary_tabs_built = False
         self._remote_tab_built = False
 
-        # Жесткая фиксация сайдбара: 290px без сдвигов и дерганий
+        # Набор унифицированных шрифтов Segoe UI (без синтетического утолщения)
+        # Шрифтовая система Windows 11 ClearType
+        self.font_header = ctk.CTkFont(family=FONT_FAMILY, size=16, weight="bold")
+        self.font_title = ctk.CTkFont(family=FONT_FAMILY, size=13, weight="bold")
+        self.font_section = ctk.CTkFont(family=FONT_FAMILY, size=12, weight="bold")
+        self.font_label = ctk.CTkFont(family=FONT_FAMILY, size=12)
+        self.font_label_muted = ctk.CTkFont(family=FONT_FAMILY, size=11)
+        self.font_body = ctk.CTkFont(family=FONT_FAMILY, size=12)
+        self.font_body_bold = ctk.CTkFont(family=FONT_FAMILY, size=12, weight="bold")
+        self.font_btn = ctk.CTkFont(family=FONT_FAMILY, size=12, weight="bold")
+        self.font_btn_sm = ctk.CTkFont(family=FONT_FAMILY, size=11, weight="bold")
+        self.font_badge = ctk.CTkFont(family=FONT_FAMILY, size=11, weight="bold")
+        self.font_code = ctk.CTkFont(family=FONT_CODE_FAMILY, size=12)
+        self.font_code_bold = ctk.CTkFont(family=FONT_CODE_FAMILY, size=12, weight="bold")
+
+        # Жесткая фиксация сайдбара: 290px без сдвигов
         self.grid_columnconfigure(0, weight=0, minsize=290)
         self.grid_columnconfigure(1, weight=1)
         self.grid_rowconfigure(0, weight=1)
@@ -140,13 +154,11 @@ class DualAgentApp(ctk.CTk):
         # 2. Мгновенно отображаем окно
         self.update_accounts_cards()
 
-        # 3. Отложенная неблокирующая инициализация тяжелых элементов (через 40 мс)
+        # 3. Отложенная неблокирующая инициализация тяжелых элементов
         self.after(40, self._deferred_init)
 
     def _deferred_init(self):
-        # Построение вторичных вкладок после того, как главное окно уже на экране
         self._build_secondary_tabs()
-        # Автоматический запуск сервера удаленного доступа в фоне
         self.after(250, self._auto_start_remote_server)
 
     # =========================================================================
@@ -170,8 +182,8 @@ class DualAgentApp(ctk.CTk):
 
         lbl_logo = ctk.CTkLabel(
             logo_frame,
-            text="⚡ Dual Agent Studio",
-            font=ctk.CTkFont(family=FONT_TITLE, size=17, weight="bold"),
+            text="Dual Agent Studio",
+            font=self.font_header,
             text_color=COLOR_TEXT_PRIMARY
         )
         lbl_logo.pack(side="left")
@@ -179,17 +191,17 @@ class DualAgentApp(ctk.CTk):
         lbl_pro = ctk.CTkLabel(
             logo_frame,
             text="PRO",
-            font=ctk.CTkFont(family=FONT_UI, size=11, weight="bold"),
+            font=ctk.CTkFont(family=FONT_FAMILY, size=10, weight="bold"),
             fg_color=COLOR_CARD_BORDER,
             corner_radius=4,
-            text_color=COLOR_ACCENT_PRIMARY
+            text_color="#818cf8"
         )
         lbl_pro.pack(side="left", padx=6)
 
         lbl_sub = ctk.CTkLabel(
             self.sidebar,
             text="Claude Opus/Sonnet 5.5 + Gemini 3.8 High",
-            font=ctk.CTkFont(family=FONT_UI, size=11),
+            font=self.font_label,
             text_color=COLOR_TEXT_MUTED,
             wraplength=250,
             justify="left"
@@ -203,16 +215,16 @@ class DualAgentApp(ctk.CTk):
         lbl_models = ctk.CTkLabel(
             self.sidebar,
             text="Роли нейросетей",
-            font=ctk.CTkFont(family=FONT_UI, size=12, weight="bold"),
-            text_color=COLOR_TEXT_SECONDARY
+            font=self.font_section,
+            text_color=COLOR_TEXT_PRIMARY
         )
-        lbl_models.pack(anchor="w", padx=18, pady=(6, 4))
+        lbl_models.pack(anchor="w", padx=18, pady=(8, 4))
 
         # Архитектор
         lbl_arch = ctk.CTkLabel(
             self.sidebar,
-            text="🌐 Архитектор (ТЗ и архитектура):",
-            font=ctk.CTkFont(family=FONT_UI, size=11),
+            text="Архитектор (ТЗ и структура):",
+            font=self.font_label,
             text_color=COLOR_TEXT_MUTED
         )
         lbl_arch.pack(anchor="w", padx=18, pady=(2, 1))
@@ -224,8 +236,9 @@ class DualAgentApp(ctk.CTk):
                 "Claude Sonnet 5.5",
                 "Gemini 3.8 Flash High"
             ],
-            height=28,
-            font=ctk.CTkFont(family=FONT_UI, size=11),
+            height=30,
+            font=self.font_body,
+            dropdown_font=self.font_body,
             fg_color=COLOR_CARD_BG,
             button_color="#222738",
             button_hover_color="#2c3349",
@@ -239,8 +252,8 @@ class DualAgentApp(ctk.CTk):
         # Воркер
         lbl_work = ctk.CTkLabel(
             self.sidebar,
-            text="⚙ Воркер (Код и реализация):",
-            font=ctk.CTkFont(family=FONT_UI, size=11),
+            text="Воркер (Написание кода):",
+            font=self.font_label,
             text_color=COLOR_TEXT_MUTED
         )
         lbl_work.pack(anchor="w", padx=18, pady=(2, 1))
@@ -248,8 +261,9 @@ class DualAgentApp(ctk.CTk):
         self.opt_worker = ctk.CTkOptionMenu(
             self.sidebar,
             values=["Gemini 3.8 Flash High"],
-            height=28,
-            font=ctk.CTkFont(family=FONT_UI, size=11),
+            height=30,
+            font=self.font_body,
+            dropdown_font=self.font_body,
             fg_color=COLOR_CARD_BG,
             button_color="#222738",
             button_hover_color="#2c3349",
@@ -262,8 +276,8 @@ class DualAgentApp(ctk.CTk):
         # Тестировщик QA
         lbl_qa = ctk.CTkLabel(
             self.sidebar,
-            text="🧪 Тестировщик (QA & Unittest):",
-            font=ctk.CTkFont(family=FONT_UI, size=11),
+            text="Тестировщик (QA и тесты):",
+            font=self.font_label,
             text_color=COLOR_TEXT_MUTED
         )
         lbl_qa.pack(anchor="w", padx=18, pady=(2, 1))
@@ -271,8 +285,9 @@ class DualAgentApp(ctk.CTk):
         self.opt_qa = ctk.CTkOptionMenu(
             self.sidebar,
             values=["Gemini 3.8 Flash High", "Claude Sonnet 5.5"],
-            height=28,
-            font=ctk.CTkFont(family=FONT_UI, size=11),
+            height=30,
+            font=self.font_body,
+            dropdown_font=self.font_body,
             fg_color=COLOR_CARD_BG,
             button_color="#222738",
             button_hover_color="#2c3349",
@@ -285,8 +300,8 @@ class DualAgentApp(ctk.CTk):
         # Ревьюер
         lbl_rev = ctk.CTkLabel(
             self.sidebar,
-            text="⚖ Ревьюер (Аудит качества):",
-            font=ctk.CTkFont(family=FONT_UI, size=11),
+            text="Ревьюер (Аудит и контроль):",
+            font=self.font_label,
             text_color=COLOR_TEXT_MUTED
         )
         lbl_rev.pack(anchor="w", padx=18, pady=(2, 1))
@@ -298,8 +313,9 @@ class DualAgentApp(ctk.CTk):
                 "Claude Opus 5.5",
                 "Gemini 3.8 Flash High"
             ],
-            height=28,
-            font=ctk.CTkFont(family=FONT_UI, size=11),
+            height=30,
+            font=self.font_body,
+            dropdown_font=self.font_body,
             fg_color=COLOR_CARD_BG,
             button_color="#222738",
             button_hover_color="#2c3349",
@@ -316,16 +332,16 @@ class DualAgentApp(ctk.CTk):
         rem_title = ctk.CTkLabel(
             self.sidebar,
             text="Удалённый доступ (LAN / Web)",
-            font=ctk.CTkFont(family=FONT_UI, size=12, weight="bold"),
-            text_color=COLOR_TEXT_SECONDARY
+            font=self.font_section,
+            text_color=COLOR_TEXT_PRIMARY
         )
-        rem_title.pack(anchor="w", padx=18, pady=(6, 2))
+        rem_title.pack(anchor="w", padx=18, pady=(8, 2))
 
         self.switch_remote = ctk.CTkSwitch(
             self.sidebar,
             text="Веб-пульт по сети",
-            font=ctk.CTkFont(family=FONT_UI, size=12),
-            text_color=COLOR_TEXT_PRIMARY,
+            font=self.font_body,
+            text_color=COLOR_TEXT_SECONDARY,
             progress_color=COLOR_ACCENT_PRIMARY,
             command=self.on_toggle_remote
         )
@@ -334,8 +350,8 @@ class DualAgentApp(ctk.CTk):
         self.lbl_remote_url = ctk.CTkLabel(
             self.sidebar,
             text="● Сервер запускается...",
-            font=ctk.CTkFont(family=FONT_CODE, size=11),
-            text_color=COLOR_ACCENT_PRIMARY,
+            font=ctk.CTkFont(family=FONT_CODE_FAMILY, size=11),
+            text_color="#818cf8",
             wraplength=250,
             justify="left"
         )
@@ -346,11 +362,13 @@ class DualAgentApp(ctk.CTk):
 
         self.btn_open_remote = ctk.CTkButton(
             remote_btn_row,
-            text="🌐 Браузер",
-            height=26,
-            font=ctk.CTkFont(family=FONT_UI, size=11),
-            fg_color=COLOR_CARD_BG,
-            hover_color=COLOR_CARD_HOVER,
+            text="Браузер",
+            height=28,
+            font=self.font_label,
+            fg_color="#1c2130",
+            hover_color="#282f44",
+            border_width=1,
+            border_color="#272e42",
             text_color=COLOR_TEXT_PRIMARY,
             command=self.on_open_remote_browser
         )
@@ -358,12 +376,14 @@ class DualAgentApp(ctk.CTk):
 
         self.btn_qr_remote = ctk.CTkButton(
             remote_btn_row,
-            text="📱 QR",
-            width=50,
-            height=26,
-            font=ctk.CTkFont(family=FONT_UI, size=11),
-            fg_color=COLOR_CARD_BG,
-            hover_color=COLOR_CARD_HOVER,
+            text="QR-код",
+            width=60,
+            height=28,
+            font=self.font_label,
+            fg_color="#1c2130",
+            hover_color="#282f44",
+            border_width=1,
+            border_color="#272e42",
             text_color=COLOR_TEXT_PRIMARY,
             command=self.on_show_qr_dialog
         )
@@ -371,12 +391,14 @@ class DualAgentApp(ctk.CTk):
 
         self.btn_copy_remote = ctk.CTkButton(
             remote_btn_row,
-            text="📋",
-            width=32,
-            height=26,
-            font=ctk.CTkFont(family=FONT_UI, size=11),
-            fg_color=COLOR_CARD_BG,
-            hover_color=COLOR_CARD_HOVER,
+            text="Копия",
+            width=50,
+            height=28,
+            font=self.font_label,
+            fg_color="#1c2130",
+            hover_color="#282f44",
+            border_width=1,
+            border_color="#272e42",
             text_color=COLOR_TEXT_PRIMARY,
             command=self.on_copy_remote_url
         )
@@ -385,11 +407,13 @@ class DualAgentApp(ctk.CTk):
         # Кнопка разрешения в брандмауэре
         self.btn_firewall = ctk.CTkButton(
             self.sidebar,
-            text="🛡 Открыть порт 8080 в Брандмауэре",
-            height=24,
-            font=ctk.CTkFont(family=FONT_UI, size=11),
-            fg_color="#1c202d",
-            hover_color="#272d3f",
+            text="Открыть порт 8080 в Брандмауэре",
+            height=26,
+            font=self.font_label,
+            fg_color="#181c28",
+            hover_color="#22283a",
+            border_width=1,
+            border_color="#23293d",
             text_color=COLOR_TEXT_SECONDARY,
             command=self.on_open_firewall
         )
@@ -398,22 +422,24 @@ class DualAgentApp(ctk.CTk):
         sep3 = ctk.CTkFrame(self.sidebar, height=1, fg_color=COLOR_CARD_BORDER)
         sep3.pack(fill="x", padx=18, pady=4)
 
-        # Секция: Быстрые действия
+        # Секция: Действия над проектом
         act_title = ctk.CTkLabel(
             self.sidebar,
             text="Действия над проектом",
-            font=ctk.CTkFont(family=FONT_UI, size=12, weight="bold"),
-            text_color=COLOR_TEXT_SECONDARY
+            font=self.font_section,
+            text_color=COLOR_TEXT_PRIMARY
         )
-        act_title.pack(anchor="w", padx=18, pady=(6, 4))
+        act_title.pack(anchor="w", padx=18, pady=(8, 4))
 
         self.btn_new = ctk.CTkButton(
             self.sidebar,
-            text="+ Новый проект",
-            height=28,
-            font=ctk.CTkFont(family=FONT_UI, size=11),
-            fg_color=COLOR_CARD_BG,
-            hover_color=COLOR_CARD_HOVER,
+            text="Новый проект",
+            height=30,
+            font=self.font_body,
+            fg_color="#1c2130",
+            hover_color="#282f44",
+            border_width=1,
+            border_color="#272e42",
             text_color=COLOR_TEXT_PRIMARY,
             command=self.on_new_project
         )
@@ -421,11 +447,13 @@ class DualAgentApp(ctk.CTk):
 
         self.btn_open_folder = ctk.CTkButton(
             self.sidebar,
-            text="📂 Папка проекта",
-            height=28,
-            font=ctk.CTkFont(family=FONT_UI, size=11),
-            fg_color=COLOR_CARD_BG,
-            hover_color=COLOR_CARD_HOVER,
+            text="Папка проекта",
+            height=30,
+            font=self.font_body,
+            fg_color="#1c2130",
+            hover_color="#282f44",
+            border_width=1,
+            border_color="#272e42",
             text_color=COLOR_TEXT_PRIMARY,
             command=self.on_open_folder
         )
@@ -433,11 +461,13 @@ class DualAgentApp(ctk.CTk):
 
         self.btn_copy_log = ctk.CTkButton(
             self.sidebar,
-            text="📋 Скопировать лог",
-            height=28,
-            font=ctk.CTkFont(family=FONT_UI, size=11),
-            fg_color=COLOR_CARD_BG,
-            hover_color=COLOR_CARD_HOVER,
+            text="Скопировать лог",
+            height=30,
+            font=self.font_body,
+            fg_color="#1c2130",
+            hover_color="#282f44",
+            border_width=1,
+            border_color="#272e42",
             text_color=COLOR_TEXT_PRIMARY,
             command=self.on_copy_log
         )
@@ -445,11 +475,13 @@ class DualAgentApp(ctk.CTk):
 
         self.btn_clear_log = ctk.CTkButton(
             self.sidebar,
-            text="🧹 Очистить лог",
-            height=28,
-            font=ctk.CTkFont(family=FONT_UI, size=11),
-            fg_color=COLOR_CARD_BG,
-            hover_color=COLOR_CARD_HOVER,
+            text="Очистить лог",
+            height=30,
+            font=self.font_body,
+            fg_color="#1c2130",
+            hover_color="#282f44",
+            border_width=1,
+            border_color="#272e42",
             text_color=COLOR_TEXT_PRIMARY,
             command=self.on_clear_log
         )
@@ -460,7 +492,7 @@ class DualAgentApp(ctk.CTk):
         lbl_footer = ctk.CTkLabel(
             footer_frame,
             text="Dual Agent Studio Pro • Zero-Cost TDD",
-            font=ctk.CTkFont(family=FONT_UI, size=10),
+            font=ctk.CTkFont(family=FONT_FAMILY, size=10),
             text_color=COLOR_TEXT_MUTED
         )
         lbl_footer.pack()
@@ -485,19 +517,21 @@ class DualAgentApp(ctk.CTk):
         lbl_acc_title = ctk.CTkLabel(
             acc_header,
             text="Слоты авторизации Gemini 3.8 Flash High (Авто-ротация квот)",
-            font=ctk.CTkFont(family=FONT_UI, size=12, weight="bold"),
-            text_color=COLOR_TEXT_SECONDARY
+            font=self.font_section,
+            text_color=COLOR_TEXT_PRIMARY
         )
         lbl_acc_title.pack(side="left")
 
         btn_rotate = ctk.CTkButton(
             acc_header,
-            text="↻ Ротация слотов",
-            width=135,
-            height=24,
-            font=ctk.CTkFont(family=FONT_UI, size=11, weight="bold"),
-            fg_color=COLOR_CARD_BG,
-            hover_color=COLOR_CARD_HOVER,
+            text="Ротация слотов",
+            width=130,
+            height=26,
+            font=self.font_btn,
+            fg_color="#1c2130",
+            hover_color="#282f44",
+            border_width=1,
+            border_color="#272e42",
             text_color=COLOR_TEXT_PRIMARY,
             command=self.on_rotate
         )
@@ -524,7 +558,7 @@ class DualAgentApp(ctk.CTk):
             lbl_title = ctk.CTkLabel(
                 top_line,
                 text=f"Слот #{s}",
-                font=ctk.CTkFont(family=FONT_UI, size=12, weight="bold"),
+                font=self.font_title,
                 text_color=COLOR_TEXT_PRIMARY
             )
             lbl_title.pack(side="left")
@@ -532,7 +566,7 @@ class DualAgentApp(ctk.CTk):
             lbl_badge = ctk.CTkLabel(
                 top_line,
                 text="○ Свободен",
-                font=ctk.CTkFont(family=FONT_UI, size=11, weight="bold"),
+                font=self.font_badge,
                 text_color=COLOR_TEXT_MUTED
             )
             lbl_badge.pack(side="right")
@@ -540,34 +574,38 @@ class DualAgentApp(ctk.CTk):
             lbl_name = ctk.CTkLabel(
                 card,
                 text="Не привязан",
-                font=ctk.CTkFont(family=FONT_UI, size=11),
-                text_color=COLOR_TEXT_SECONDARY,
+                font=self.font_body,
+                text_color=COLOR_TEXT_MUTED,
                 anchor="w"
             )
-            lbl_name.pack(fill="x", padx=12, pady=(2, 6))
+            lbl_name.pack(fill="x", padx=12, pady=(3, 8))
 
             btn_panel = ctk.CTkFrame(card, fg_color="transparent")
-            btn_panel.pack(fill="x", padx=10, pady=(0, 8))
+            btn_panel.pack(fill="x", padx=10, pady=(0, 10))
 
             btn_primary = ctk.CTkButton(
                 btn_panel,
                 text="+ Привязать",
-                height=24,
-                font=ctk.CTkFont(family=FONT_UI, size=11),
-                fg_color="#222738",
-                hover_color="#2c3349",
+                height=30,
+                font=self.font_btn,
+                fg_color="#1e2334",
+                hover_color="#282f44",
+                border_width=1,
+                border_color="#272e42",
                 text_color=COLOR_TEXT_PRIMARY
             )
-            btn_primary.pack(side="left", fill="x", expand=True, padx=(0, 4))
+            btn_primary.pack(side="left", fill="x", expand=True, padx=(0, 6))
 
             btn_menu = ctk.CTkButton(
                 btn_panel,
                 text="⚙",
-                width=28,
-                height=24,
-                font=ctk.CTkFont(family=FONT_UI, size=11),
-                fg_color="#222738",
-                hover_color="#2c3349",
+                width=32,
+                height=30,
+                font=ctk.CTkFont(family=FONT_FAMILY, size=13),
+                fg_color="#181c28",
+                hover_color="#222738",
+                border_width=1,
+                border_color="#23293d",
                 text_color=COLOR_TEXT_SECONDARY
             )
             btn_menu.pack(side="right")
@@ -592,15 +630,15 @@ class DualAgentApp(ctk.CTk):
         lbl_pipe_title = ctk.CTkLabel(
             steps_top,
             text="Этапы выполнения проекта",
-            font=ctk.CTkFont(family=FONT_UI, size=11, weight="bold"),
-            text_color=COLOR_TEXT_MUTED
+            font=self.font_section,
+            text_color=COLOR_TEXT_PRIMARY
         )
         lbl_pipe_title.pack(side="left")
 
         self.status_badge = ctk.CTkLabel(
             steps_top,
             text="● Готов к запуску",
-            font=ctk.CTkFont(family=FONT_UI, size=11, weight="bold"),
+            font=self.font_badge,
             text_color=COLOR_SUCCESS
         )
         self.status_badge.pack(side="right")
@@ -628,13 +666,13 @@ class DualAgentApp(ctk.CTk):
             )
             box.grid(row=0, column=idx, padx=4, pady=4, sticky="ew")
 
-            t_lbl = ctk.CTkLabel(box, text=title, font=ctk.CTkFont(family=FONT_UI, size=11, weight="bold"), text_color=COLOR_TEXT_PRIMARY)
+            t_lbl = ctk.CTkLabel(box, text=title, font=self.font_body_bold, text_color=COLOR_TEXT_PRIMARY)
             t_lbl.pack(anchor="w", padx=8, pady=(6, 1))
 
-            a_lbl = ctk.CTkLabel(box, text=agent, font=ctk.CTkFont(family=FONT_UI, size=10), text_color=COLOR_TEXT_MUTED)
+            a_lbl = ctk.CTkLabel(box, text=agent, font=self.font_label, text_color=COLOR_TEXT_MUTED)
             a_lbl.pack(anchor="w", padx=8, pady=(0, 4))
 
-            s_lbl = ctk.CTkLabel(box, text="○ Ожидание", font=ctk.CTkFont(family=FONT_UI, size=10, weight="bold"), text_color=COLOR_TEXT_MUTED)
+            s_lbl = ctk.CTkLabel(box, text="Ожидание", font=self.font_badge, text_color=COLOR_TEXT_MUTED)
             s_lbl.pack(anchor="e", padx=8, pady=(0, 6))
 
             self.step_widgets.append({"frame": box, "title": t_lbl, "agent": a_lbl, "status": s_lbl})
@@ -656,21 +694,20 @@ class DualAgentApp(ctk.CTk):
         )
         self.tabview.grid(row=2, column=0, sticky="nsew", pady=(0, 10))
 
-        self.tab_console = self.tabview.add("💻 Терминал & Логи")
-        self.tab_plan = self.tabview.add("📋 План проекта (plan.json)")
-        self.tab_qa = self.tabview.add("🧪 Отчёт QA (Gemini 3.8)")
-        self.tab_review = self.tabview.add("⚖ Отчёт Ревьюера")
-        self.tab_remote = self.tabview.add("🌐 Удалённый доступ (Dashboard)")
+        self.tab_console = self.tabview.add("Терминал и Логи")
+        self.tab_plan = self.tabview.add("План проекта (plan.json)")
+        self.tab_qa = self.tabview.add("Отчёт QA (Gemini 3.8)")
+        self.tab_review = self.tabview.add("Отчёт Ревьюера")
+        self.tab_remote = self.tabview.add("Удалённый доступ (Dashboard)")
 
-        # Привязка переключения табов для ленивой загрузки
         self.tabview.configure(command=self._on_tab_changed)
 
-        # Консоль монтируется сразу (основное окно для пользователя)
+        # Консоль монтируется сразу
         self.tab_console.grid_columnconfigure(0, weight=1)
         self.tab_console.grid_rowconfigure(0, weight=1)
         self.console = ctk.CTkTextbox(
             self.tab_console,
-            font=ctk.CTkFont(family=FONT_CODE, size=12),
+            font=self.font_code,
             corner_radius=8,
             fg_color=COLOR_CONSOLE_BG,
             text_color="#e2e8f0"
@@ -684,13 +721,15 @@ class DualAgentApp(ctk.CTk):
 
         self.btn_clear_input = ctk.CTkButton(
             self.input_frame,
-            text="🧹",
-            width=38,
+            text="Очистить",
+            width=70,
             height=44,
             corner_radius=8,
             fg_color=COLOR_SIDEBAR,
-            hover_color="#222738",
-            font=ctk.CTkFont(family=FONT_UI, size=13),
+            hover_color="#1c2130",
+            border_width=1,
+            border_color=COLOR_CARD_BORDER,
+            font=self.font_label,
             text_color=COLOR_TEXT_SECONDARY,
             command=lambda: self.entry_goal.delete(0, "end")
         )
@@ -705,17 +744,17 @@ class DualAgentApp(ctk.CTk):
             border_color=COLOR_INPUT_BORDER,
             text_color=COLOR_TEXT_PRIMARY,
             placeholder_text_color=COLOR_TEXT_MUTED,
-            font=ctk.CTkFont(family=FONT_UI, size=13)
+            font=self.font_body
         )
         self.entry_goal.pack(side="left", fill="x", expand=True, padx=(0, 8))
 
         self.btn_stop = ctk.CTkButton(
             self.input_frame,
-            text="⏹ Прервать",
+            text="Прервать",
             height=44,
             width=100,
             corner_radius=8,
-            font=ctk.CTkFont(family=FONT_UI, size=12, weight="bold"),
+            font=self.font_btn,
             fg_color=COLOR_DANGER,
             hover_color="#e11d48",
             text_color="#ffffff",
@@ -726,11 +765,11 @@ class DualAgentApp(ctk.CTk):
 
         self.btn_start = ctk.CTkButton(
             self.input_frame,
-            text="▶ Запустить проект",
+            text="Запустить проект",
             height=44,
             width=165,
             corner_radius=8,
-            font=ctk.CTkFont(family=FONT_UI, size=13, weight="bold"),
+            font=self.font_btn,
             fg_color="#059669",
             hover_color="#047857",
             text_color="#ffffff",
@@ -752,19 +791,21 @@ class DualAgentApp(ctk.CTk):
         self.lbl_plan_goal = ctk.CTkLabel(
             plan_top,
             text="Цель: не задана (введите задачу в поле внизу)",
-            font=ctk.CTkFont(family=FONT_UI, size=12, weight="bold"),
+            font=self.font_body_bold,
             text_color=COLOR_TEXT_PRIMARY
         )
         self.lbl_plan_goal.pack(side="left")
 
         btn_clean_plan = ctk.CTkButton(
             plan_top,
-            text="🧹 Очистить",
-            width=100,
+            text="Очистить",
+            width=90,
             height=26,
-            font=ctk.CTkFont(family=FONT_UI, size=11),
-            fg_color="#222738",
-            hover_color="#2c3349",
+            font=self.font_label,
+            fg_color="#1c2130",
+            hover_color="#282f44",
+            border_width=1,
+            border_color="#272e42",
             text_color=COLOR_TEXT_SECONDARY,
             command=self.on_clean_plan
         )
@@ -772,12 +813,14 @@ class DualAgentApp(ctk.CTk):
 
         btn_refresh_plan = ctk.CTkButton(
             plan_top,
-            text="🔄 Обновить",
+            text="Обновить",
             width=90,
             height=26,
-            font=ctk.CTkFont(family=FONT_UI, size=11),
-            fg_color="#222738",
-            hover_color="#2c3349",
+            font=self.font_label,
+            fg_color="#1c2130",
+            hover_color="#282f44",
+            border_width=1,
+            border_color="#272e42",
             text_color=COLOR_TEXT_SECONDARY,
             command=self.refresh_plan_view
         )
@@ -785,7 +828,7 @@ class DualAgentApp(ctk.CTk):
 
         self.plan_textbox = ctk.CTkTextbox(
             self.tab_plan,
-            font=ctk.CTkFont(family=FONT_CODE, size=12),
+            font=self.font_code,
             corner_radius=8,
             fg_color=COLOR_CONSOLE_BG,
             text_color="#cbd5e1"
@@ -802,19 +845,21 @@ class DualAgentApp(ctk.CTk):
         self.lbl_qa_verdict = ctk.CTkLabel(
             qa_top,
             text="ВЕРДИКТ: ОЖИДАНИЕ ЗАПУСКА",
-            font=ctk.CTkFont(family=FONT_UI, size=12, weight="bold"),
+            font=self.font_body_bold,
             text_color=COLOR_TEXT_MUTED
         )
         self.lbl_qa_verdict.pack(side="left")
 
         btn_refresh_qa = ctk.CTkButton(
             qa_top,
-            text="🔄 Обновить",
+            text="Обновить",
             width=90,
             height=26,
-            font=ctk.CTkFont(family=FONT_UI, size=11),
-            fg_color="#222738",
-            hover_color="#2c3349",
+            font=self.font_label,
+            fg_color="#1c2130",
+            hover_color="#282f44",
+            border_width=1,
+            border_color="#272e42",
             text_color=COLOR_TEXT_SECONDARY,
             command=self.refresh_qa_report
         )
@@ -822,7 +867,7 @@ class DualAgentApp(ctk.CTk):
 
         self.qa_textbox = ctk.CTkTextbox(
             self.tab_qa,
-            font=ctk.CTkFont(family=FONT_CODE, size=12),
+            font=self.font_code,
             corner_radius=8,
             fg_color=COLOR_CONSOLE_BG,
             text_color="#cbd5e1"
@@ -839,19 +884,21 @@ class DualAgentApp(ctk.CTk):
         self.lbl_review_verdict = ctk.CTkLabel(
             rev_top,
             text="ВЕРДИКТ: ОЖИДАНИЕ ЗАПУСКА",
-            font=ctk.CTkFont(family=FONT_UI, size=12, weight="bold"),
+            font=self.font_body_bold,
             text_color=COLOR_TEXT_MUTED
         )
         self.lbl_review_verdict.pack(side="left")
 
         btn_refresh_rev = ctk.CTkButton(
             rev_top,
-            text="🔄 Обновить",
+            text="Обновить",
             width=90,
             height=26,
-            font=ctk.CTkFont(family=FONT_UI, size=11),
-            fg_color="#222738",
-            hover_color="#2c3349",
+            font=self.font_label,
+            fg_color="#1c2130",
+            hover_color="#282f44",
+            border_width=1,
+            border_color="#272e42",
             text_color=COLOR_TEXT_SECONDARY,
             command=self.refresh_review_report
         )
@@ -859,24 +906,22 @@ class DualAgentApp(ctk.CTk):
 
         self.review_textbox = ctk.CTkTextbox(
             self.tab_review,
-            font=ctk.CTkFont(family=FONT_CODE, size=12),
+            font=self.font_code,
             corner_radius=8,
             fg_color=COLOR_CONSOLE_BG,
             text_color="#cbd5e1"
         )
         self.review_textbox.grid(row=1, column=0, sticky="nsew", padx=4, pady=4)
 
-        # Загрузка локальных файлов в текстовые поля
         self.refresh_plan_view()
         self.refresh_qa_report()
         self.refresh_review_report()
 
     def _on_tab_changed(self):
-        # Ленивая загрузка вторичных вкладок и вкладки Dashboard
         if not self._secondary_tabs_built:
             self._build_secondary_tabs()
 
-        if self.tabview.get() == "🌐 Удалённый доступ (Dashboard)" and not self._remote_tab_built:
+        if self.tabview.get() == "Удалённый доступ (Dashboard)" and not self._remote_tab_built:
             self._build_remote_tab(self.tab_remote)
             self._remote_tab_built = True
 
@@ -890,17 +935,17 @@ class DualAgentApp(ctk.CTk):
         scroll = ctk.CTkScrollableFrame(tab, fg_color="transparent")
         scroll.grid(row=0, column=0, sticky="nsew", padx=6, pady=6)
 
-        # Карточка 1: Вход со смартфона (Защищенный HTTPS туннель + QR-код)
+        # Карточка 1: Вход со смартфона
         box_main = ctk.CTkFrame(scroll, corner_radius=10, fg_color=COLOR_CARD_BG, border_width=1, border_color=COLOR_CARD_BORDER)
         box_main.pack(fill="x", padx=4, pady=6)
 
         header_main = ctk.CTkFrame(box_main, fg_color="transparent")
         header_main.pack(fill="x", padx=14, pady=(12, 6))
 
-        lbl_t1 = ctk.CTkLabel(header_main, text="📱 Вход со смартфона (Защищенный HTTPS)", font=ctk.CTkFont(family=FONT_UI, size=13, weight="bold"), text_color=COLOR_TEXT_PRIMARY)
+        lbl_t1 = ctk.CTkLabel(header_main, text="Вход со смартфона (Защищенный HTTPS)", font=self.font_section, text_color=COLOR_TEXT_PRIMARY)
         lbl_t1.pack(side="left")
 
-        self.lbl_tab_remote_status = ctk.CTkLabel(header_main, text="● Сервер активен", font=ctk.CTkFont(family=FONT_UI, size=11, weight="bold"), text_color=COLOR_SUCCESS)
+        self.lbl_tab_remote_status = ctk.CTkLabel(header_main, text="● Сервер активен", font=self.font_badge, text_color=COLOR_SUCCESS)
         self.lbl_tab_remote_status.pack(side="right")
 
         content_main = ctk.CTkFrame(box_main, fg_color="transparent")
@@ -912,22 +957,22 @@ class DualAgentApp(ctk.CTk):
         lbl_main_desc = ctk.CTkLabel(
             left_main,
             text="Наведите камеру смартфона на QR-код справа. Мобильный пульт откроется мгновенно как по домашнему Wi-Fi, так и через мобильный интернет 4G/5G:",
-            font=ctk.CTkFont(family=FONT_UI, size=11),
+            font=self.font_label,
             text_color=COLOR_TEXT_SECONDARY,
             wraplength=440,
             justify="left"
         )
         lbl_main_desc.pack(anchor="w", pady=(0, 8))
 
-        lbl_u_title = ctk.CTkLabel(left_main, text="Ссылка для телефона:", font=ctk.CTkFont(family=FONT_UI, size=11, weight="bold"), text_color=COLOR_TEXT_MUTED)
+        lbl_u_title = ctk.CTkLabel(left_main, text="Ссылка для телефона:", font=self.font_badge, text_color=COLOR_TEXT_MUTED)
         lbl_u_title.pack(anchor="w")
 
         curr_url = getattr(self, "remote_active_url", "") or f"http://{get_best_lan_ip()}:8080"
         self.lbl_big_lan_url = ctk.CTkLabel(
             left_main,
             text=curr_url,
-            font=ctk.CTkFont(family=FONT_CODE, size=13, weight="bold"),
-            text_color=COLOR_ACCENT_PRIMARY,
+            font=ctk.CTkFont(family=FONT_CODE_FAMILY, size=13, weight="bold"),
+            text_color="#818cf8",
             wraplength=440,
             justify="left"
         )
@@ -938,9 +983,9 @@ class DualAgentApp(ctk.CTk):
 
         btn_browser = ctk.CTkButton(
             btn_row_main,
-            text="🌐 Открыть в браузере",
+            text="Открыть в браузере",
             height=30,
-            font=ctk.CTkFont(family=FONT_UI, size=11, weight="bold"),
+            font=self.font_btn,
             fg_color=COLOR_ACCENT_PRIMARY,
             hover_color=COLOR_ACCENT_HOVER,
             command=self.on_open_remote_browser
@@ -949,11 +994,14 @@ class DualAgentApp(ctk.CTk):
 
         self.btn_tunnel = ctk.CTkButton(
             btn_row_main,
-            text="🔄 Перезапустить туннель",
+            text="Перезапустить туннель",
             height=30,
-            font=ctk.CTkFont(family=FONT_UI, size=11),
-            fg_color="#222738",
-            hover_color="#2c3349",
+            font=self.font_label,
+            fg_color="#1c2130",
+            hover_color="#282f44",
+            border_width=1,
+            border_color="#272e42",
+            text_color=COLOR_TEXT_PRIMARY,
             command=self.on_toggle_tunnel
         )
         self.btn_tunnel.pack(side="left")
@@ -962,11 +1010,11 @@ class DualAgentApp(ctk.CTk):
         right_main = ctk.CTkFrame(content_main, corner_radius=8, fg_color="#0e111a", border_width=1, border_color=COLOR_CARD_BORDER)
         right_main.pack(side="right", padx=(0, 6), pady=(0, 4))
 
-        self.lbl_qr_preview = ctk.CTkLabel(right_main, text="", font=ctk.CTkFont(family=FONT_UI, size=11))
+        self.lbl_qr_preview = ctk.CTkLabel(right_main, text="", font=self.font_label)
         self.lbl_qr_preview.pack(padx=10, pady=(10, 4))
         self._update_qr(curr_url)
 
-        lbl_qr_hint = ctk.CTkLabel(right_main, text="Наведите камеру смартфона", font=ctk.CTkFont(family=FONT_UI, size=10), text_color=COLOR_TEXT_MUTED)
+        lbl_qr_hint = ctk.CTkLabel(right_main, text="Наведите камеру смартфона", font=self.font_label, text_color=COLOR_TEXT_MUTED)
         lbl_qr_hint.pack(pady=(0, 8))
 
         # Карточка 2: Прямое подключение по домашнему Wi-Fi (LAN)
@@ -976,7 +1024,7 @@ class DualAgentApp(ctk.CTk):
         header_lan2 = ctk.CTkFrame(box_lan2, fg_color="transparent")
         header_lan2.pack(fill="x", padx=14, pady=(12, 6))
 
-        lbl_t2 = ctk.CTkLabel(header_lan2, text="🏠 Прямое подключение по Wi-Fi (Домашняя сеть LAN)", font=ctk.CTkFont(family=FONT_UI, size=12, weight="bold"), text_color=COLOR_TEXT_PRIMARY)
+        lbl_t2 = ctk.CTkLabel(header_lan2, text="Прямое подключение по Wi-Fi (Домашняя сеть LAN)", font=self.font_section, text_color=COLOR_TEXT_PRIMARY)
         lbl_t2.pack(side="left")
 
         content_lan2 = ctk.CTkFrame(box_lan2, fg_color="transparent")
@@ -986,7 +1034,7 @@ class DualAgentApp(ctk.CTk):
         self.lbl_lan_direct = ctk.CTkLabel(
             content_lan2,
             text=f"Прямой адрес: http://{lan_ip}:8080 (локально: http://localhost:8080)",
-            font=ctk.CTkFont(family=FONT_CODE, size=12),
+            font=ctk.CTkFont(family=FONT_CODE_FAMILY, size=12),
             text_color=COLOR_TEXT_SECONDARY,
             wraplength=440,
             justify="left"
@@ -998,11 +1046,13 @@ class DualAgentApp(ctk.CTk):
 
         btn_firewall = ctk.CTkButton(
             btn_row_lan2,
-            text="🛡 Разрешить порт 8080 в Брандмауэре Windows",
+            text="Разрешить порт 8080 в Брандмауэре Windows",
             height=28,
-            font=ctk.CTkFont(family=FONT_UI, size=11),
-            fg_color="#222738",
-            hover_color="#2c3349",
+            font=self.font_label,
+            fg_color="#1c2130",
+            hover_color="#282f44",
+            border_width=1,
+            border_color="#272e42",
             text_color=COLOR_WARNING,
             command=self.on_open_firewall
         )
@@ -1010,11 +1060,13 @@ class DualAgentApp(ctk.CTk):
 
         btn_copy_lan = ctk.CTkButton(
             btn_row_lan2,
-            text="📋 Скопировать LAN-адрес",
+            text="Скопировать LAN-адрес",
             height=28,
-            font=ctk.CTkFont(family=FONT_UI, size=11),
-            fg_color="#222738",
-            hover_color="#2c3349",
+            font=self.font_label,
+            fg_color="#1c2130",
+            hover_color="#282f44",
+            border_width=1,
+            border_color="#272e42",
             text_color=COLOR_TEXT_PRIMARY,
             command=lambda: self._copy_text(f"http://{get_best_lan_ip()}:8080")
         )
@@ -1039,7 +1091,7 @@ class DualAgentApp(ctk.CTk):
             self.switch_remote.select()
             lan_url = f"http://{get_best_lan_ip()}:8080"
             self.remote_active_url = lan_url
-            self.lbl_remote_url.configure(text=f"● Wi-Fi: {get_best_lan_ip()}:8080", text_color=COLOR_ACCENT_PRIMARY)
+            self.lbl_remote_url.configure(text=f"● Wi-Fi: {get_best_lan_ip()}:8080", text_color="#818cf8")
             self.btn_open_remote.configure(state="normal")
             if hasattr(self, "lbl_lan_direct"):
                 self.lbl_lan_direct.configure(text=f"Прямой адрес: {lan_url} (локально: http://localhost:8080)")
@@ -1056,7 +1108,7 @@ class DualAgentApp(ctk.CTk):
             if url:
                 lan_url = f"http://{get_best_lan_ip()}:8080"
                 self.remote_active_url = lan_url
-                self.lbl_remote_url.configure(text=f"● Wi-Fi: {get_best_lan_ip()}:8080", text_color=COLOR_ACCENT_PRIMARY)
+                self.lbl_remote_url.configure(text=f"● Wi-Fi: {get_best_lan_ip()}:8080", text_color="#818cf8")
                 self.btn_open_remote.configure(state="normal")
                 self.log(f"✔ Удаленный веб-сервер активирован: {lan_url}")
                 threading.Thread(target=self._run_tunnel_thread, daemon=True).start()
@@ -1091,7 +1143,7 @@ class DualAgentApp(ctk.CTk):
         if hasattr(self, "btn_tunnel"):
             self.btn_tunnel.configure(text="⏳ Подключение...", state="disabled")
         if hasattr(self, "lbl_tab_remote_status"):
-            self.lbl_tab_remote_status.configure(text="● Запуск туннеля...", text_color=COLOR_ACCENT_PRIMARY)
+            self.lbl_tab_remote_status.configure(text="● Запуск туннеля...", text_color="#818cf8")
         self.log("🌍 Запуск защищенного HTTPS-туннеля для телефона...")
         stop_tunnel()
         threading.Thread(target=self._run_tunnel_thread, daemon=True).start()
@@ -1111,20 +1163,20 @@ class DualAgentApp(ctk.CTk):
         if hasattr(self, "lbl_tab_remote_status"):
             self.lbl_tab_remote_status.configure(text="● Туннель активен", text_color=COLOR_SUCCESS)
         if hasattr(self, "btn_tunnel"):
-            self.btn_tunnel.configure(text="🔄 Перезапустить туннель", state="normal")
+            self.btn_tunnel.configure(text="Перезапустить туннель", state="normal")
         self._update_qr(url)
         self.log(f"✔ Защищенный HTTPS-туннель успешно запущен: {url}")
 
     def _on_tunnel_failed(self):
         lan_url = f"http://{get_best_lan_ip()}:8080"
         self.remote_active_url = lan_url
-        self.lbl_remote_url.configure(text=f"● Wi-Fi: {get_best_lan_ip()}:8080", text_color=COLOR_ACCENT_PRIMARY)
+        self.lbl_remote_url.configure(text=f"● Wi-Fi: {get_best_lan_ip()}:8080", text_color="#818cf8")
         if hasattr(self, "lbl_big_lan_url"):
-            self.lbl_big_lan_url.configure(text=lan_url, text_color=COLOR_ACCENT_PRIMARY)
+            self.lbl_big_lan_url.configure(text=lan_url, text_color="#818cf8")
         if hasattr(self, "lbl_tab_remote_status"):
-            self.lbl_tab_remote_status.configure(text="● Локальный Wi-Fi", text_color=COLOR_ACCENT_PRIMARY)
+            self.lbl_tab_remote_status.configure(text="● Локальный Wi-Fi", text_color="#818cf8")
         if hasattr(self, "btn_tunnel"):
-            self.btn_tunnel.configure(text="🔄 Запустить туннель", state="normal")
+            self.btn_tunnel.configure(text="Запустить туннель", state="normal")
         self._update_qr(lan_url)
         self.log(f"ℹ Внешний туннель не подключился. Доступен адрес Wi-Fi: {lan_url}")
 
@@ -1157,13 +1209,13 @@ class DualAgentApp(ctk.CTk):
         dialog.configure(fg_color=COLOR_BG_DARK)
         dialog.grab_set()
 
-        lbl_t = ctk.CTkLabel(dialog, text="Вход со смартфона", font=ctk.CTkFont(family=FONT_TITLE, size=15, weight="bold"), text_color=COLOR_TEXT_PRIMARY)
+        lbl_t = ctk.CTkLabel(dialog, text="Вход со смартфона", font=self.font_header, text_color=COLOR_TEXT_PRIMARY)
         lbl_t.pack(pady=(16, 4))
 
         lbl_hint = ctk.CTkLabel(
             dialog,
             text="Наведите камеру смартфона на QR-код для мгновенного входа в дашборд:",
-            font=ctk.CTkFont(family=FONT_UI, size=11),
+            font=self.font_label,
             text_color=COLOR_TEXT_SECONDARY,
             wraplength=280
         )
@@ -1174,14 +1226,14 @@ class DualAgentApp(ctk.CTk):
             lbl_qr = ctk.CTkLabel(dialog, text="", image=qr_img)
             lbl_qr.pack(pady=4)
 
-        lbl_u = ctk.CTkLabel(dialog, text=target_url, font=ctk.CTkFont(family=FONT_CODE, size=11, weight="bold"), text_color=COLOR_ACCENT_PRIMARY)
+        lbl_u = ctk.CTkLabel(dialog, text=target_url, font=ctk.CTkFont(family=FONT_CODE_FAMILY, size=11, weight="bold"), text_color="#818cf8")
         lbl_u.pack(pady=6)
 
         btn_c = ctk.CTkButton(
             dialog,
             text="Скопировать ссылку",
             height=30,
-            font=ctk.CTkFont(family=FONT_UI, size=11, weight="bold"),
+            font=self.font_btn,
             fg_color=COLOR_ACCENT_PRIMARY,
             hover_color=COLOR_ACCENT_HOVER,
             command=lambda: [self.clipboard_clear(), self.clipboard_append(target_url), dialog.destroy()]
@@ -1230,7 +1282,8 @@ class DualAgentApp(ctk.CTk):
                 btn_p.configure(
                     text="✔ Активен",
                     state="disabled",
-                    fg_color="#182232",
+                    fg_color="#122320",
+                    border_color="#1b3d36",
                     text_color=COLOR_SUCCESS
                 )
             elif is_saved:
@@ -1239,6 +1292,7 @@ class DualAgentApp(ctk.CTk):
                     state="normal",
                     fg_color=COLOR_ACCENT_PRIMARY,
                     hover_color=COLOR_ACCENT_HOVER,
+                    border_color=COLOR_ACCENT_PRIMARY,
                     text_color="#ffffff",
                     command=lambda s=slot: self.on_switch_slot(s)
                 )
@@ -1246,8 +1300,9 @@ class DualAgentApp(ctk.CTk):
                 btn_p.configure(
                     text="+ Привязать",
                     state="normal",
-                    fg_color="#222738",
-                    hover_color="#2c3349",
+                    fg_color="#1e2334",
+                    hover_color="#282f44",
+                    border_color="#272e42",
                     text_color=COLOR_TEXT_PRIMARY,
                     command=lambda s=slot: self.on_save_slot(s)
                 )
@@ -1262,38 +1317,47 @@ class DualAgentApp(ctk.CTk):
         dialog.configure(fg_color=COLOR_BG_DARK)
         dialog.grab_set()
 
-        lbl = ctk.CTkLabel(dialog, text=f"Управление Слотом #{slot}", font=ctk.CTkFont(family=FONT_UI, size=13, weight="bold"), text_color=COLOR_TEXT_PRIMARY)
+        lbl = ctk.CTkLabel(dialog, text=f"Управление Слотом #{slot}", font=self.font_section, text_color=COLOR_TEXT_PRIMARY)
         lbl.pack(pady=(14, 10))
 
         btn_auth = ctk.CTkButton(
             dialog,
-            text="🔑 Авторизовать в браузере",
+            text="Авторизовать в браузере",
             height=30,
-            font=ctk.CTkFont(family=FONT_UI, size=11),
-            fg_color=COLOR_CARD_BG,
-            hover_color=COLOR_CARD_HOVER,
+            font=self.font_label,
+            fg_color="#1c2130",
+            hover_color="#282f44",
+            border_width=1,
+            border_color="#272e42",
+            text_color=COLOR_TEXT_PRIMARY,
             command=lambda: [dialog.destroy(), self.on_authorize_slot(slot)]
         )
         btn_auth.pack(fill="x", padx=16, pady=3)
 
         btn_save = ctk.CTkButton(
             dialog,
-            text="💾 Сохранить текущий вход",
+            text="Сохранить текущий вход",
             height=30,
-            font=ctk.CTkFont(family=FONT_UI, size=11),
-            fg_color=COLOR_CARD_BG,
-            hover_color=COLOR_CARD_HOVER,
+            font=self.font_label,
+            fg_color="#1c2130",
+            hover_color="#282f44",
+            border_width=1,
+            border_color="#272e42",
+            text_color=COLOR_TEXT_PRIMARY,
             command=lambda: [dialog.destroy(), self.on_save_slot(slot)]
         )
         btn_save.pack(fill="x", padx=16, pady=3)
 
         btn_ren = ctk.CTkButton(
             dialog,
-            text="✏ Переименовать",
+            text="Переименовать",
             height=30,
-            font=ctk.CTkFont(family=FONT_UI, size=11),
-            fg_color=COLOR_CARD_BG,
-            hover_color=COLOR_CARD_HOVER,
+            font=self.font_label,
+            fg_color="#1c2130",
+            hover_color="#282f44",
+            border_width=1,
+            border_color="#272e42",
+            text_color=COLOR_TEXT_PRIMARY,
             command=lambda: [dialog.destroy(), self.on_rename_slot(slot, current_name)]
         )
         btn_ren.pack(fill="x", padx=16, pady=3)
@@ -1301,11 +1365,13 @@ class DualAgentApp(ctk.CTk):
         if is_saved:
             btn_del = ctk.CTkButton(
                 dialog,
-                text="🗑 Очистить слот",
+                text="Очистить слот",
                 height=30,
-                font=ctk.CTkFont(family=FONT_UI, size=11),
+                font=self.font_label,
                 fg_color="#26171d",
                 hover_color="#3d1e29",
+                border_width=1,
+                border_color="#451e29",
                 text_color=COLOR_DANGER,
                 command=lambda: [dialog.destroy(), self.on_clear_slot(slot)]
             )
@@ -1365,7 +1431,7 @@ class DualAgentApp(ctk.CTk):
     def reset_pipeline_steps(self):
         for col in range(4):
             self.step_widgets[col]["frame"].configure(border_color=COLOR_CARD_BORDER, border_width=1)
-            self.step_widgets[col]["status"].configure(text="○ Ожидание", text_color=COLOR_TEXT_MUTED)
+            self.step_widgets[col]["status"].configure(text="Ожидание", text_color=COLOR_TEXT_MUTED)
         self.progress_bar.set(0.0)
 
     def set_step_active(self, step_idx: int):
@@ -1374,7 +1440,7 @@ class DualAgentApp(ctk.CTk):
             self.step_widgets[col]["status"].configure(text="Готово ✓", text_color=COLOR_SUCCESS)
 
         self.step_widgets[step_idx]["frame"].configure(border_color=COLOR_ACCENT_PRIMARY, border_width=1)
-        self.step_widgets[step_idx]["status"].configure(text="● В работе...", text_color=COLOR_ACCENT_PRIMARY)
+        self.step_widgets[step_idx]["status"].configure(text="В работе...", text_color="#818cf8")
         self.progress_bar.set((step_idx + 0.3) / 4.0)
 
     def set_step_done(self, step_idx: int):
@@ -1422,8 +1488,8 @@ class DualAgentApp(ctk.CTk):
         text = self.console.get("1.0", "end").strip()
         self.clipboard_clear()
         self.clipboard_append(text)
-        self.btn_copy_log.configure(text="✓ Скопировано!", fg_color=COLOR_SUCCESS)
-        self.after(1500, lambda: self.btn_copy_log.configure(text="📋 Скопировать лог", fg_color=COLOR_CARD_BG))
+        self.btn_copy_log.configure(text="Скопировано!", fg_color=COLOR_SUCCESS)
+        self.after(1500, lambda: self.btn_copy_log.configure(text="Скопировать лог", fg_color="#1c2130"))
 
     def on_open_folder(self):
         try:
@@ -1459,7 +1525,7 @@ class DualAgentApp(ctk.CTk):
         self.refresh_plan_view()
         self.refresh_qa_report()
         self.refresh_review_report()
-        self.tabview.set("💻 Терминал & Логи")
+        self.tabview.set("Терминал и Логи")
         self.log("ℹ Создана новая рабочая область. Введите задачу в поле внизу.")
 
     def on_clean_plan(self):
@@ -1615,12 +1681,12 @@ class DualAgentApp(ctk.CTk):
         else:
             reviewer_arg = "auto"
 
-        self.btn_start.configure(state="disabled", text="⏳ Выполняется...")
+        self.btn_start.configure(state="disabled", text="Выполняется...")
         self.btn_stop.configure(state="normal")
-        self.status_badge.configure(text="● Конвейер в работе...", text_color=COLOR_ACCENT_PRIMARY)
+        self.status_badge.configure(text="● Конвейер в работе...", text_color="#818cf8")
 
         self.reset_pipeline_steps()
-        self.tabview.set("💻 Терминал & Логи")
+        self.tabview.set("Терминал и Логи")
 
         self.pipeline_thread = threading.Thread(
             target=self._run_pipeline,
@@ -1695,12 +1761,12 @@ class DualAgentApp(ctk.CTk):
     def _handle_pipeline_output(self, line: str):
         if "[PHASE:PLANNING]" in line:
             self.set_step_active(0)
-            self.status_badge.configure(text="● Архитектура (Claude Sonnet 5.5)...", text_color=COLOR_ACCENT_PRIMARY)
+            self.status_badge.configure(text="● Архитектура (Claude Sonnet 5.5)...", text_color="#818cf8")
             return
         elif "[PHASE:GENERATION]" in line:
             self.set_step_done(0)
             self.set_step_active(1)
-            self.status_badge.configure(text="● Генерация (Gemini 3.8 Flash High)...", text_color=COLOR_ACCENT_PRIMARY)
+            self.status_badge.configure(text="● Генерация (Gemini 3.8 Flash High)...", text_color="#818cf8")
             self.refresh_plan_view()
             return
         elif "[TASK_START:" in line:
@@ -1711,12 +1777,12 @@ class DualAgentApp(ctk.CTk):
         elif "[PHASE:QA]" in line:
             self.set_step_done(1)
             self.set_step_active(2)
-            self.status_badge.configure(text="● Тестирование (QA: Gemini 3.8 Flash High)...", text_color=COLOR_ACCENT_PRIMARY)
+            self.status_badge.configure(text="● Тестирование (QA: Gemini 3.8 Flash High)...", text_color="#818cf8")
             return
         elif "[PHASE:REVIEW]" in line:
             self.set_step_done(2)
             self.set_step_active(3)
-            self.status_badge.configure(text="● Аудит качества (Claude Opus 5.5)...", text_color=COLOR_ACCENT_PRIMARY)
+            self.status_badge.configure(text="● Аудит качества (Claude Opus 5.5)...", text_color="#818cf8")
             self.refresh_qa_report()
             return
         elif "[PHASE:COMPLETE:APPROVED]" in line:
@@ -1737,7 +1803,7 @@ class DualAgentApp(ctk.CTk):
         self.log(line)
 
     def _on_pipeline_finished(self, success: bool, interrupted: bool = False):
-        self.btn_start.configure(state="normal", text="▶ Запустить проект")
+        self.btn_start.configure(state="normal", text="Запустить проект")
         self.btn_stop.configure(state="disabled")
         self.update_accounts_cards()
         self.refresh_plan_view()
