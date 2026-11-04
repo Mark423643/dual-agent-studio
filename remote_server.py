@@ -32,15 +32,16 @@ HTML_DASHBOARD = """<!DOCTYPE html>
 <style>
   :root {
     --bg-dark: #0d1017;
-    --sidebar-bg: #141721;
-    --card-bg: #191d2b;
-    --border: #272c3d;
-    --accent: #38bdf8;
+    --sidebar-bg: #131722;
+    --card-bg: #181c28;
+    --border: #252b3d;
+    --accent: #6366f1;
+    --accent-hover: #4f46e5;
     --success: #10b981;
-    --danger: #ef4444;
+    --danger: #f43f5e;
     --warning: #f59e0b;
-    --text: #e6edf3;
-    --muted: #8b949e;
+    --text: #f8fafc;
+    --muted: #94a3b8;
   }
   * { box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
   body { background: var(--bg-dark); color: var(--text); padding: 16px; min-height: 100vh; }
@@ -352,7 +353,15 @@ HTML_DASHBOARD = """<!DOCTYPE html>
 </html>
 """
 
-def get_best_lan_ip() -> str:
+_CACHED_LAN_IP = None
+_LAST_LAN_IP_TIME = 0.0
+
+def get_best_lan_ip(force_refresh: bool = False) -> str:
+    global _CACHED_LAN_IP, _LAST_LAN_IP_TIME
+    now = time.time()
+    if not force_refresh and _CACHED_LAN_IP and (now - _LAST_LAN_IP_TIME < 60.0):
+        return _CACHED_LAN_IP
+
     # 1. Точный парсинг ipconfig на Windows (находит реальный физический адаптер с шлюзом роутера)
     if sys.platform == "win32":
         try:
@@ -382,7 +391,9 @@ def get_best_lan_ip() -> str:
                         candidates.append((has_gw, ip))
             candidates.sort(key=lambda x: x[0], reverse=True)
             if candidates:
-                return candidates[0][1]
+                _CACHED_LAN_IP = candidates[0][1]
+                _LAST_LAN_IP_TIME = now
+                return _CACHED_LAN_IP
         except Exception:
             pass
 
@@ -391,9 +402,13 @@ def get_best_lan_ip() -> str:
         host_name = socket.gethostname()
         for ip in socket.gethostbyname_ex(host_name)[2]:
             if not ip.startswith("127.") and not ip.startswith("169.254.") and not ip.startswith("198.18.") and not ip.startswith("192.168.80."):
-                return ip
+                _CACHED_LAN_IP = ip
+        _LAST_LAN_IP_TIME = now
+        return ip
     except Exception:
         pass
+    _CACHED_LAN_IP = "127.0.0.1"
+    _LAST_LAN_IP_TIME = now
     return "127.0.0.1"
 
 class RemoteState:
