@@ -192,9 +192,11 @@ class DualAgentApp(ctk.CTk):
             logo_frame,
             text="PRO",
             font=ctk.CTkFont(family=FONT_FAMILY, size=10, weight="bold"),
-            fg_color=COLOR_CARD_BORDER,
+            fg_color="#4f46e5",
             corner_radius=4,
-            text_color="#818cf8"
+            text_color="#ffffff",
+            padx=6,
+            pady=1
         )
         lbl_pro.pack(side="left", padx=6)
 
@@ -362,11 +364,11 @@ class DualAgentApp(ctk.CTk):
 
         self.btn_open_remote = ctk.CTkButton(
             remote_btn_row,
-            text="Браузер",
-            height=28,
+            text="🌐 Браузер",
+            height=30,
             font=self.font_label,
-            fg_color="#1c2130",
-            hover_color="#282f44",
+            fg_color="#181c28",
+            hover_color="#242c3f",
             border_width=1,
             border_color="#272e42",
             text_color=COLOR_TEXT_PRIMARY,
@@ -376,12 +378,12 @@ class DualAgentApp(ctk.CTk):
 
         self.btn_qr_remote = ctk.CTkButton(
             remote_btn_row,
-            text="QR-код",
-            width=60,
-            height=28,
+            text="📱 QR",
+            width=58,
+            height=30,
             font=self.font_label,
-            fg_color="#1c2130",
-            hover_color="#282f44",
+            fg_color="#181c28",
+            hover_color="#242c3f",
             border_width=1,
             border_color="#272e42",
             text_color=COLOR_TEXT_PRIMARY,
@@ -391,12 +393,12 @@ class DualAgentApp(ctk.CTk):
 
         self.btn_copy_remote = ctk.CTkButton(
             remote_btn_row,
-            text="Копия",
-            width=50,
-            height=28,
+            text="📋",
+            width=36,
+            height=30,
             font=self.font_label,
-            fg_color="#1c2130",
-            hover_color="#282f44",
+            fg_color="#181c28",
+            hover_color="#242c3f",
             border_width=1,
             border_color="#272e42",
             text_color=COLOR_TEXT_PRIMARY,
@@ -433,11 +435,11 @@ class DualAgentApp(ctk.CTk):
 
         self.btn_new = ctk.CTkButton(
             self.sidebar,
-            text="Новый проект",
-            height=30,
+            text="+ Новый проект",
+            height=32,
             font=self.font_body,
-            fg_color="#1c2130",
-            hover_color="#282f44",
+            fg_color="#181c28",
+            hover_color="#242c3f",
             border_width=1,
             border_color="#272e42",
             text_color=COLOR_TEXT_PRIMARY,
@@ -447,11 +449,11 @@ class DualAgentApp(ctk.CTk):
 
         self.btn_open_folder = ctk.CTkButton(
             self.sidebar,
-            text="Папка проекта",
-            height=30,
+            text="📁 Папка проекта",
+            height=32,
             font=self.font_body,
-            fg_color="#1c2130",
-            hover_color="#282f44",
+            fg_color="#181c28",
+            hover_color="#242c3f",
             border_width=1,
             border_color="#272e42",
             text_color=COLOR_TEXT_PRIMARY,
@@ -461,11 +463,11 @@ class DualAgentApp(ctk.CTk):
 
         self.btn_copy_log = ctk.CTkButton(
             self.sidebar,
-            text="Скопировать лог",
-            height=30,
+            text="📋 Скопировать лог",
+            height=32,
             font=self.font_body,
-            fg_color="#1c2130",
-            hover_color="#282f44",
+            fg_color="#181c28",
+            hover_color="#242c3f",
             border_width=1,
             border_color="#272e42",
             text_color=COLOR_TEXT_PRIMARY,
@@ -475,11 +477,11 @@ class DualAgentApp(ctk.CTk):
 
         self.btn_clear_log = ctk.CTkButton(
             self.sidebar,
-            text="Очистить лог",
-            height=30,
+            text="🧹 Очистить лог",
+            height=32,
             font=self.font_body,
-            fg_color="#1c2130",
-            hover_color="#282f44",
+            fg_color="#181c28",
+            hover_color="#242c3f",
             border_width=1,
             border_color="#272e42",
             text_color=COLOR_TEXT_PRIMARY,
@@ -524,12 +526,12 @@ class DualAgentApp(ctk.CTk):
 
         btn_rotate = ctk.CTkButton(
             acc_header,
-            text="Ротация слотов",
-            width=130,
-            height=26,
-            font=self.font_btn,
-            fg_color="#1c2130",
-            hover_color="#282f44",
+            text="↻ Ротация слотов",
+            width=135,
+            height=28,
+            font=self.font_btn_sm,
+            fg_color="#181c28",
+            hover_color="#242c3f",
             border_width=1,
             border_color="#272e42",
             text_color=COLOR_TEXT_PRIMARY,
@@ -571,14 +573,29 @@ class DualAgentApp(ctk.CTk):
             )
             lbl_badge.pack(side="right")
 
+            acc_row = ctk.CTkFrame(card, fg_color="transparent")
+            acc_row.pack(fill="x", padx=12, pady=(4, 8))
+
+            lbl_avatar = ctk.CTkLabel(
+                acc_row,
+                text="•",
+                width=24,
+                height=24,
+                corner_radius=12,
+                fg_color="#1f2538",
+                font=self.font_badge,
+                text_color="#818cf8"
+            )
+            lbl_avatar.pack(side="left", padx=(0, 8))
+
             lbl_name = ctk.CTkLabel(
-                card,
+                acc_row,
                 text="Не привязан",
                 font=self.font_body,
                 text_color=COLOR_TEXT_MUTED,
                 anchor="w"
             )
-            lbl_name.pack(fill="x", padx=12, pady=(3, 8))
+            lbl_name.pack(side="left", fill="x", expand=True)
 
             btn_panel = ctk.CTkFrame(card, fg_color="transparent")
             btn_panel.pack(fill="x", padx=10, pady=(0, 10))
@@ -588,8 +605,8 @@ class DualAgentApp(ctk.CTk):
                 text="+ Привязать",
                 height=30,
                 font=self.font_btn,
-                fg_color="#1e2334",
-                hover_color="#282f44",
+                fg_color="#181c28",
+                hover_color="#242c3f",
                 border_width=1,
                 border_color="#272e42",
                 text_color=COLOR_TEXT_PRIMARY
@@ -603,9 +620,9 @@ class DualAgentApp(ctk.CTk):
                 height=30,
                 font=ctk.CTkFont(family=FONT_FAMILY, size=13),
                 fg_color="#181c28",
-                hover_color="#222738",
+                hover_color="#242c3f",
                 border_width=1,
-                border_color="#23293d",
+                border_color="#272e42",
                 text_color=COLOR_TEXT_SECONDARY
             )
             btn_menu.pack(side="right")
@@ -615,6 +632,7 @@ class DualAgentApp(ctk.CTk):
                 "frame": card,
                 "title": lbl_title,
                 "badge": lbl_badge,
+                "avatar": lbl_avatar,
                 "name": lbl_name,
                 "btn_primary": btn_primary,
                 "btn_menu": btn_menu
@@ -650,13 +668,13 @@ class DualAgentApp(ctk.CTk):
 
         self.step_widgets = []
         step_names = [
-            ("1. Планирование (TDD)", "Claude Sonnet 5.5"),
-            ("2. Генерация кода", "Gemini 3.8 Flash High"),
-            ("3. Тестирование (QA)", "Gemini 3.8 Flash High"),
-            ("4. Аудит качества", "Claude Opus 5.5")
+            ("01", "Планирование (TDD)", "Claude Sonnet 5.5"),
+            ("02", "Генерация кода", "Gemini 3.8 Flash High"),
+            ("03", "Тестирование (QA)", "Gemini 3.8 Flash High"),
+            ("04", "Аудит качества", "Claude Opus 5.5")
         ]
 
-        for idx, (title, agent) in enumerate(step_names):
+        for idx, (num, title, agent) in enumerate(step_names):
             box = ctk.CTkFrame(
                 self.steps_grid,
                 corner_radius=8,
@@ -666,14 +684,29 @@ class DualAgentApp(ctk.CTk):
             )
             box.grid(row=0, column=idx, padx=4, pady=4, sticky="ew")
 
-            t_lbl = ctk.CTkLabel(box, text=title, font=self.font_body_bold, text_color=COLOR_TEXT_PRIMARY)
-            t_lbl.pack(anchor="w", padx=8, pady=(6, 1))
+            top_row = ctk.CTkFrame(box, fg_color="transparent")
+            top_row.pack(fill="x", padx=10, pady=(8, 2))
 
-            a_lbl = ctk.CTkLabel(box, text=agent, font=self.font_label, text_color=COLOR_TEXT_MUTED)
-            a_lbl.pack(anchor="w", padx=8, pady=(0, 4))
+            pill = ctk.CTkLabel(
+                top_row,
+                text=num,
+                font=ctk.CTkFont(family=FONT_FAMILY, size=10, weight="bold"),
+                fg_color="#202538",
+                corner_radius=4,
+                text_color="#818cf8",
+                padx=5,
+                pady=1
+            )
+            pill.pack(side="left", padx=(0, 6))
 
-            s_lbl = ctk.CTkLabel(box, text="Ожидание", font=self.font_badge, text_color=COLOR_TEXT_MUTED)
-            s_lbl.pack(anchor="e", padx=8, pady=(0, 6))
+            t_lbl = ctk.CTkLabel(top_row, text=title, font=self.font_body_bold, text_color=COLOR_TEXT_PRIMARY)
+            t_lbl.pack(side="left")
+
+            a_lbl = ctk.CTkLabel(box, text=agent, font=self.font_label_muted, text_color=COLOR_TEXT_MUTED)
+            a_lbl.pack(anchor="w", padx=10, pady=(0, 4))
+
+            s_lbl = ctk.CTkLabel(box, text="○ Ожидание", font=self.font_badge, text_color=COLOR_TEXT_MUTED)
+            s_lbl.pack(anchor="e", padx=10, pady=(0, 8))
 
             self.step_widgets.append({"frame": box, "title": t_lbl, "agent": a_lbl, "status": s_lbl})
 
@@ -694,11 +727,11 @@ class DualAgentApp(ctk.CTk):
         )
         self.tabview.grid(row=2, column=0, sticky="nsew", pady=(0, 10))
 
-        self.tab_console = self.tabview.add("Терминал и Логи")
-        self.tab_plan = self.tabview.add("План проекта (plan.json)")
-        self.tab_qa = self.tabview.add("Отчёт QA (Gemini 3.8)")
-        self.tab_review = self.tabview.add("Отчёт Ревьюера")
-        self.tab_remote = self.tabview.add("Удалённый доступ (Dashboard)")
+        self.tab_console = self.tabview.add("💻 Терминал и Логи")
+        self.tab_plan = self.tabview.add("📋 План проекта")
+        self.tab_qa = self.tabview.add("🧪 Отчёт QA")
+        self.tab_review = self.tabview.add("⚖ Отчёт Ревьюера")
+        self.tab_remote = self.tabview.add("🌐 Удалённый доступ")
 
         self.tabview.configure(command=self._on_tab_changed)
 
@@ -721,14 +754,14 @@ class DualAgentApp(ctk.CTk):
 
         self.btn_clear_input = ctk.CTkButton(
             self.input_frame,
-            text="Очистить",
-            width=70,
+            text="✕ Очистить",
+            width=95,
             height=44,
             corner_radius=8,
-            fg_color=COLOR_SIDEBAR,
-            hover_color="#1c2130",
+            fg_color="#181c28",
+            hover_color="#242c3f",
             border_width=1,
-            border_color=COLOR_CARD_BORDER,
+            border_color="#272e42",
             font=self.font_label,
             text_color=COLOR_TEXT_SECONDARY,
             command=lambda: self.entry_goal.delete(0, "end")
@@ -740,8 +773,9 @@ class DualAgentApp(ctk.CTk):
             placeholder_text="Введите задачу для конвейера (например: 'Консольный текстовый редактор' или 'REST API сервер')...",
             height=44,
             corner_radius=8,
-            fg_color=COLOR_INPUT_BG,
-            border_color=COLOR_INPUT_BORDER,
+            fg_color="#0e111a",
+            border_color="#272e42",
+            border_width=1,
             text_color=COLOR_TEXT_PRIMARY,
             placeholder_text_color=COLOR_TEXT_MUTED,
             font=self.font_body
@@ -750,14 +784,15 @@ class DualAgentApp(ctk.CTk):
 
         self.btn_stop = ctk.CTkButton(
             self.input_frame,
-            text="Прервать",
+            text="⏹ Прервать",
             height=44,
-            width=100,
+            width=110,
             corner_radius=8,
             font=self.font_btn,
-            fg_color=COLOR_DANGER,
-            hover_color="#e11d48",
-            text_color="#ffffff",
+            fg_color="#181c28",
+            border_color="#222738",
+            border_width=1,
+            text_color="#475569",
             state="disabled",
             command=self.on_stop
         )
@@ -765,9 +800,9 @@ class DualAgentApp(ctk.CTk):
 
         self.btn_start = ctk.CTkButton(
             self.input_frame,
-            text="Запустить проект",
+            text="▶ Запустить проект",
             height=44,
-            width=165,
+            width=175,
             corner_radius=8,
             font=self.font_btn,
             fg_color="#059669",
@@ -1073,14 +1108,14 @@ class DualAgentApp(ctk.CTk):
         btn_copy_lan.pack(side="left")
 
     def _print_welcome_banner(self):
-        self.console.insert("end", "─" * 60 + "\n")
-        self.console.insert("end", "⚡ Dual Agent Studio Pro готова к работе!\n")
-        self.console.insert("end", "   • Архитектор  : Claude Sonnet 5.5 (Автопереключение на Gemini)\n")
-        self.console.insert("end", "   • Воркер      : Gemini 3.8 Flash High\n")
-        self.console.insert("end", "   • Тестировщик : Gemini 3.8 Flash High (QA & Unittest)\n")
-        self.console.insert("end", "   • Ревьюер     : Claude Opus 5.5 (Автопереключение на Gemini)\n")
-        self.console.insert("end", "ℹ Введите цель проекта в поле внизу и нажмите «Запустить проект».\n")
-        self.console.insert("end", "─" * 60 + "\n\n")
+        self.console.insert("end", "┌─────────────────────────────────────────────────────────────┐\n")
+        self.console.insert("end", "│  DUAL AGENT STUDIO PRO • Autonomous TDD Pipeline            │\n")
+        self.console.insert("end", "│  • Архитектор  : Claude Sonnet 5.5 (Автопереключение)        │\n")
+        self.console.insert("end", "│  • Воркер      : Gemini 3.8 Flash High                      │\n")
+        self.console.insert("end", "│  • QA Тесты    : Gemini 3.8 Flash High (Автотесты)          │\n")
+        self.console.insert("end", "│  • Ревьюер     : Claude Opus 5.5 (Контроль качества)        │\n")
+        self.console.insert("end", "└─────────────────────────────────────────────────────────────┘\n")
+        self.console.insert("end", "ℹ Введите цель проекта в поле внизу и нажмите «Запустить проект».\n\n")
 
     # =========================================================================
     # УДАЛЕННЫЙ ДОСТУП
@@ -1275,6 +1310,17 @@ class DualAgentApp(ctk.CTk):
             card_data["badge"].configure(text=badge_text, text_color=badge_col)
             card_data["name"].configure(text=name, text_color=name_col)
 
+            if "avatar" in card_data:
+                av = card_data["avatar"]
+                if is_saved and name:
+                    letter = name[0].upper()
+                    if is_active:
+                        av.configure(text=letter, fg_color="#10362c", text_color="#34d399")
+                    else:
+                        av.configure(text=letter, fg_color="#20263b", text_color="#a5b4fc")
+                else:
+                    av.configure(text="•", fg_color="#181c28", text_color="#64748b")
+
             btn_p = card_data["btn_primary"]
             btn_m = card_data["btn_menu"]
 
@@ -1282,27 +1328,30 @@ class DualAgentApp(ctk.CTk):
                 btn_p.configure(
                     text="✔ Активен",
                     state="disabled",
-                    fg_color="#122320",
-                    border_color="#1b3d36",
-                    text_color=COLOR_SUCCESS
+                    fg_color="#102a24",
+                    border_color="#10b981",
+                    border_width=1,
+                    text_color="#10b981"
                 )
             elif is_saved:
                 btn_p.configure(
                     text="Выбрать слот",
                     state="normal",
-                    fg_color=COLOR_ACCENT_PRIMARY,
-                    hover_color=COLOR_ACCENT_HOVER,
-                    border_color=COLOR_ACCENT_PRIMARY,
-                    text_color="#ffffff",
+                    fg_color="#1e2438",
+                    hover_color="#2a334e",
+                    border_color="#384366",
+                    border_width=1,
+                    text_color="#c7d2fe",
                     command=lambda s=slot: self.on_switch_slot(s)
                 )
             else:
                 btn_p.configure(
                     text="+ Привязать",
                     state="normal",
-                    fg_color="#1e2334",
-                    hover_color="#282f44",
+                    fg_color="#181c28",
+                    hover_color="#222838",
                     border_color="#272e42",
+                    border_width=1,
                     text_color=COLOR_TEXT_PRIMARY,
                     command=lambda s=slot: self.on_save_slot(s)
                 )
@@ -1430,27 +1479,27 @@ class DualAgentApp(ctk.CTk):
     # =========================================================================
     def reset_pipeline_steps(self):
         for col in range(4):
-            self.step_widgets[col]["frame"].configure(border_color=COLOR_CARD_BORDER, border_width=1)
-            self.step_widgets[col]["status"].configure(text="Ожидание", text_color=COLOR_TEXT_MUTED)
+            self.step_widgets[col]["frame"].configure(border_color=COLOR_CARD_BORDER, fg_color=COLOR_CARD_BG, border_width=1)
+            self.step_widgets[col]["status"].configure(text="○ Ожидание", text_color=COLOR_TEXT_MUTED)
         self.progress_bar.set(0.0)
 
     def set_step_active(self, step_idx: int):
         for col in range(step_idx):
-            self.step_widgets[col]["frame"].configure(border_color=COLOR_SUCCESS, border_width=1)
-            self.step_widgets[col]["status"].configure(text="Готово ✓", text_color=COLOR_SUCCESS)
+            self.step_widgets[col]["frame"].configure(border_color=COLOR_SUCCESS, fg_color="#10201d", border_width=1)
+            self.step_widgets[col]["status"].configure(text="✔ Готово", text_color=COLOR_SUCCESS)
 
-        self.step_widgets[step_idx]["frame"].configure(border_color=COLOR_ACCENT_PRIMARY, border_width=1)
-        self.step_widgets[step_idx]["status"].configure(text="В работе...", text_color="#818cf8")
+        self.step_widgets[step_idx]["frame"].configure(border_color="#4f46e5", fg_color="#171b2d", border_width=1)
+        self.step_widgets[step_idx]["status"].configure(text="● В работе...", text_color="#818cf8")
         self.progress_bar.set((step_idx + 0.3) / 4.0)
 
     def set_step_done(self, step_idx: int):
-        self.step_widgets[step_idx]["frame"].configure(border_color=COLOR_SUCCESS, border_width=1)
-        self.step_widgets[step_idx]["status"].configure(text="Готово ✓", text_color=COLOR_SUCCESS)
+        self.step_widgets[step_idx]["frame"].configure(border_color=COLOR_SUCCESS, fg_color="#10201d", border_width=1)
+        self.step_widgets[step_idx]["status"].configure(text="✔ Готово", text_color=COLOR_SUCCESS)
         self.progress_bar.set((step_idx + 1) / 4.0)
 
     def set_step_failed(self, step_idx: int):
-        self.step_widgets[step_idx]["frame"].configure(border_color=COLOR_DANGER, border_width=1)
-        self.step_widgets[step_idx]["status"].configure(text="Ошибка ✗", text_color=COLOR_DANGER)
+        self.step_widgets[step_idx]["frame"].configure(border_color=COLOR_DANGER, fg_color="#241419", border_width=1)
+        self.step_widgets[step_idx]["status"].configure(text="✗ Ошибка", text_color=COLOR_DANGER)
 
     # =========================================================================
     # ЛОГИ И ДЕЙСТВИЯ
@@ -1525,7 +1574,7 @@ class DualAgentApp(ctk.CTk):
         self.refresh_plan_view()
         self.refresh_qa_report()
         self.refresh_review_report()
-        self.tabview.set("Терминал и Логи")
+        self.tabview.set("💻 Терминал и Логи")
         self.log("ℹ Создана новая рабочая область. Введите задачу в поле внизу.")
 
     def on_clean_plan(self):
@@ -1681,12 +1730,18 @@ class DualAgentApp(ctk.CTk):
         else:
             reviewer_arg = "auto"
 
-        self.btn_start.configure(state="disabled", text="Выполняется...")
-        self.btn_stop.configure(state="normal")
+        self.btn_start.configure(state="disabled", text="⏳ Выполняется...")
+        self.btn_stop.configure(
+            state="normal",
+            fg_color="#dc2626",
+            hover_color="#b91c1c",
+            border_color="#ef4444",
+            text_color="#ffffff"
+        )
         self.status_badge.configure(text="● Конвейер в работе...", text_color="#818cf8")
 
         self.reset_pipeline_steps()
-        self.tabview.set("Терминал и Логи")
+        self.tabview.set("💻 Терминал и Логи")
 
         self.pipeline_thread = threading.Thread(
             target=self._run_pipeline,
@@ -1803,8 +1858,13 @@ class DualAgentApp(ctk.CTk):
         self.log(line)
 
     def _on_pipeline_finished(self, success: bool, interrupted: bool = False):
-        self.btn_start.configure(state="normal", text="Запустить проект")
-        self.btn_stop.configure(state="disabled")
+        self.btn_start.configure(state="normal", text="▶ Запустить проект")
+        self.btn_stop.configure(
+            state="disabled",
+            fg_color="#181c28",
+            border_color="#222738",
+            text_color="#475569"
+        )
         self.update_accounts_cards()
         self.refresh_plan_view()
         self.refresh_qa_report()
