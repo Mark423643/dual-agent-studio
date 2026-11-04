@@ -22,7 +22,7 @@ if sys.platform == "win32":
         except Exception:
             pass
     try:
-        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Antigravity.DualAgentStudio")
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("antigravity.dualagentstudio")
     except Exception:
         pass
 
