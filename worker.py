@@ -3,7 +3,7 @@ import os
 import subprocess
 import sys
 import time
-from account_manager import rotate_to_next_account
+from account_manager import rotate_to_next_account, record_slot_request, record_slot_rate_limit
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
@@ -87,6 +87,10 @@ def execute_plan_with_gemini(model: str = "gemini-3.8-flash-high") -> bool:
 
             stdout, _ = process.communicate()
             local_time = int(time.time() - start_time)
+            try:
+                record_slot_request()
+            except Exception:
+                pass
 
             if process.returncode == 0:
                 print(f"\n✔ Задача #{task_id} успешно завершена за {local_time} сек")
@@ -102,6 +106,10 @@ def execute_plan_with_gemini(model: str = "gemini-3.8-flash-high") -> bool:
                     else:
                         limit_name = "5-часовой лимит"
                     print(f"\n↻ {limit_name} Gemini исчерпан. Выполняю переключение аккаунта...")
+                    try:
+                        record_slot_rate_limit()
+                    except Exception:
+                        pass
                     rotate_to_next_account()
                     time.sleep(1)
                     continue

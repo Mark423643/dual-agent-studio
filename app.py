@@ -6,21 +6,65 @@ import textwrap
 import threading
 import subprocess
 import webbrowser
+
+import io
+
+class _SafeStream(io.StringIO):
+    def __init__(self, target=None):
+        super().__init__()
+        self._target = target
+        self.encoding = 'utf-8'
+        self.errors = 'replace'
+    def write(self, s):
+        if self._target and hasattr(self._target, 'write'):
+            try:
+                return self._target.write(s)
+            except Exception:
+                pass
+        return len(s) if s else 0
+    def flush(self):
+        if self._target and hasattr(self._target, 'flush'):
+            try:
+                self._target.flush()
+            except Exception:
+                pass
+    @property
+    def buffer(self):
+        return self
+
+if sys.stdout is None:
+    sys.stdout = _SafeStream()
+elif hasattr(sys.stdout, 'reconfigure'):
+    try:
+        sys.stdout.reconfigure(encoding='utf-8', errors='replace')
+    except Exception:
+        sys.stdout = _SafeStream(sys.stdout)
+
+if sys.stderr is None:
+    sys.stderr = _SafeStream()
+elif hasattr(sys.stderr, 'reconfigure'):
+    try:
+        sys.stderr.reconfigure(encoding='utf-8', errors='replace')
+    except Exception:
+        sys.stderr = _SafeStream(sys.stderr)
+
+if sys.stdin is None:
+    sys.stdin = io.StringIO()
 import tkinter as tk
 from tkinter import messagebox, simpledialog
 import customtkinter as ctk
+# Отключаем внутренний цикл CustomTkinter check_dpi_scaling (100мс опрос), который
+# сбрасывал прозрачность (-alpha 0.15) и приводил к лагам при масштабировании и перемещении
+ctk.deactivate_automatic_dpi_awareness()
 from PIL import Image
 
-# 1. Аппаратная поддержка высокой четкости DPI Windows (ClearType Subpixel Rendering)
+# 1. Аппаратная поддержка высокой четкости DPI Windows (Статичный системный DPI)
 if sys.platform == "win32":
     import ctypes
     try:
-        ctypes.windll.shcore.SetProcessDpiAwareness(2)
+        ctypes.windll.user32.SetProcessDPIAware()
     except Exception:
-        try:
-            ctypes.windll.user32.SetProcessDPIAware()
-        except Exception:
-            pass
+        pass
     try:
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("antigravity.dualagentstudio")
     except Exception:
@@ -34,7 +78,10 @@ from account_manager import (
     delete_slot,
     rename_slot,
     get_current_email,
-    authorize_slot_interactive
+    authorize_slot_interactive,
+    set_slot_quota_percent,
+    get_slot_quota_metrics,
+    reset_slot_quota_to_full
 )
 from remote_server import (
     start_remote_server,
@@ -108,15 +155,64 @@ def make_qr_image(url: str, size: int = 150):
 class DualAgentApp(ctk.CTk):
     def __init__(self):
         super().__init__()
+
+        screen_w = self.winfo_screenwidth()
+        screen_h = self.winfo_screenheight()
+        w = 1300
+        h = 860
+        x = max(0, int((screen_w - w) / 2))
+        y = max(0, int((screen_h - h) / 2) - 25)
+        self.geometry(f"{w}x{h}+{x}+{y}")
+        self.minsize(1050, 720)
         self.title("Dual Agent Studio Pro • Claude & Gemini Workspace")
-        self.geometry("1300x860")
-        self.minsize(1120, 740)
         self.configure(fg_color=COLOR_BG_DARK)
 
         icon_path = os.path.join(APP_DIR, "icon.ico")
         if os.path.exists(icon_path):
             try:
                 self.iconbitmap(icon_path)
+            except Exception:
+                pass
+
+        if sys.platform == "win32":
+            try:
+                import ctypes
+                hwnd_inner = self.winfo_id()
+                hwnd_parent = ctypes.windll.user32.GetParent(hwnd_inner) or hwnd_inner
+
+                # Привязка AppUserModelID напрямую к окну
+                try:
+                    from win32com.propsys import propsys, pscon
+                    store = propsys.SHGetPropertyStoreForWindow(hwnd_parent, propsys.IID_IPropertyStore)
+                    prop = propsys.PROPVARIANTType("antigravity.dualagentstudio")
+                    store.SetValue(pscon.PKEY_AppUserModel_ID, prop)
+                    store.Commit()
+                except Exception:
+                    pass
+
+                # Установка большой (32x32) и малой (16x16) иконки через Win32 WM_SETICON (для MyDockFinder и панели задач)
+                if os.path.exists(icon_path):
+                    WM_SETICON = 0x0080
+                    ICON_SMALL = 0
+                    ICON_BIG = 1
+                    IMAGE_ICON = 1
+                    LR_LOADFROMFILE = 0x00000010
+                    LR_DEFAULTSIZE = 0x00000040
+                    hicon_big = ctypes.windll.user32.LoadImageW(
+                        0, icon_path, IMAGE_ICON, 0, 0, LR_LOADFROMFILE | LR_DEFAULTSIZE
+                    )
+                    hicon_sm = ctypes.windll.user32.LoadImageW(
+                        0, icon_path, IMAGE_ICON, 16, 16, LR_LOADFROMFILE
+                    )
+                    if hicon_big:
+                        ctypes.windll.user32.SendMessageW(hwnd_parent, WM_SETICON, ICON_BIG, hicon_big)
+                    if hicon_sm:
+                        ctypes.windll.user32.SendMessageW(hwnd_parent, WM_SETICON, ICON_SMALL, hicon_sm)
+
+                val_dark = ctypes.c_int(1)
+                ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd_parent, 20, ctypes.byref(val_dark), ctypes.sizeof(val_dark))
+                color_bg = ctypes.c_int(0x00150F0D)
+                ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd_parent, 35, ctypes.byref(color_bg), ctypes.sizeof(color_bg))
             except Exception:
                 pass
 
@@ -127,8 +223,6 @@ class DualAgentApp(ctk.CTk):
         self._secondary_tabs_built = False
         self._remote_tab_built = False
 
-        # Набор унифицированных шрифтов Segoe UI (без синтетического утолщения)
-        # Шрифтовая система Windows 11 ClearType
         self.font_header = ctk.CTkFont(family=FONT_FAMILY, size=16, weight="bold")
         self.font_title = ctk.CTkFont(family=FONT_FAMILY, size=13, weight="bold")
         self.font_section = ctk.CTkFont(family=FONT_FAMILY, size=12, weight="bold")
@@ -142,24 +236,88 @@ class DualAgentApp(ctk.CTk):
         self.font_code = ctk.CTkFont(family=FONT_CODE_FAMILY, size=12)
         self.font_code_bold = ctk.CTkFont(family=FONT_CODE_FAMILY, size=12, weight="bold")
 
-        # Жесткая фиксация сайдбара: 290px без сдвигов
         self.grid_columnconfigure(0, weight=0, minsize=290)
         self.grid_columnconfigure(1, weight=1)
         self.grid_rowconfigure(0, weight=1)
 
-        # 1. Быстро строим базовый каркас
+        self._active_dialog = None
         self._build_sidebar()
         self._build_main_area()
-
-        # 2. Мгновенно отображаем окно
         self.update_accounts_cards()
 
-        # 3. Отложенная неблокирующая инициализация тяжелых элементов
-        self.after(40, self._deferred_init)
+        self.update_idletasks()
+        self.lift()
+        self.focus_force()
 
-    def _deferred_init(self):
-        self._build_secondary_tabs()
-        self.after(250, self._auto_start_remote_server)
+        self.after(300, self._start_background_services)
+        self.after(3000, self._auto_refresh_quotas)
+
+    def _create_modal_dialog(self, title: str, width: int, height: int):
+        """Создает модальный диалог в виде встроенного оверлея прямо в главном окне (0 сторонних окон OS, 0 дубликатов в MyDock)."""
+        now = time.time()
+        last_t = getattr(self, "_last_modal_open_time", 0)
+        if now - last_t < 0.35:
+            return None
+        self._last_modal_open_time = now
+
+        if getattr(self, "_active_overlay", None) is not None:
+            try:
+                self._active_overlay.destroy()
+            except Exception:
+                pass
+            self._active_overlay = None
+
+        # Затемняющий слой поверх главного окна
+        overlay = ctk.CTkFrame(self, fg_color="#080a10", corner_radius=0)
+        overlay.place(relx=0, rely=0, relwidth=1, relheight=1)
+        self._active_overlay = overlay
+        overlay.bind("<Button-1>", lambda e: self._close_active_dialog())
+
+        # Центрированная модальная карточка
+        card = ctk.CTkFrame(
+            overlay,
+            width=width,
+            height=height,
+            corner_radius=12,
+            fg_color=COLOR_SIDEBAR,
+            border_width=1,
+            border_color="#2e3850"
+        )
+        card.place(relx=0.5, rely=0.5, anchor="center")
+        card.pack_propagate(False)
+
+        top_bar = ctk.CTkFrame(card, fg_color="transparent")
+        top_bar.pack(fill="x", padx=16, pady=(12, 6))
+
+        lbl_t = ctk.CTkLabel(top_bar, text=title, font=self.font_header, text_color=COLOR_TEXT_PRIMARY)
+        lbl_t.pack(side="left")
+
+        btn_x = ctk.CTkButton(
+            top_bar,
+            text="✕",
+            width=28,
+            height=28,
+            font=ctk.CTkFont(family=FONT_FAMILY, size=13, weight="bold"),
+            fg_color="#181c28",
+            hover_color="#36171d",
+            text_color="#94a3b8",
+            command=self._close_active_dialog
+        )
+        btn_x.pack(side="right")
+
+        body = ctk.CTkFrame(card, fg_color="transparent")
+        body.pack(fill="both", expand=True, padx=16, pady=(0, 14))
+
+        return body
+
+    def _close_active_dialog(self, dialog=None):
+        """Безопасно закрывает активный модальный оверлей и освобождает ресурсы."""
+        if getattr(self, "_active_overlay", None) is not None:
+            try:
+                self._active_overlay.destroy()
+            except Exception:
+                pass
+            self._active_overlay = None
 
     # =========================================================================
     # 1. САЙДБАР: СТРОГАЯ СТАБИЛИЗАЦИЯ И ЧЕТКИЕ ШРИФТЫ
@@ -202,7 +360,7 @@ class DualAgentApp(ctk.CTk):
 
         lbl_sub = ctk.CTkLabel(
             self.sidebar,
-            text="Claude Opus/Sonnet 5.5 + Gemini 3.8 High",
+            text="Claude Opus/Sonnet 5.5 + Gemini 3.8 (Kimi Ready)",
             font=self.font_label,
             text_color=COLOR_TEXT_MUTED,
             wraplength=250,
@@ -236,7 +394,8 @@ class DualAgentApp(ctk.CTk):
             values=[
                 "Авто (Sonnet 5.5 -> Gemini 3.8)",
                 "Claude Sonnet 5.5",
-                "Gemini 3.8 Flash High"
+                "Gemini 3.8 Flash High",
+                "Kimi Moonshot K1.5 (Скоро)"
             ],
             height=30,
             font=self.font_body,
@@ -262,7 +421,7 @@ class DualAgentApp(ctk.CTk):
 
         self.opt_worker = ctk.CTkOptionMenu(
             self.sidebar,
-            values=["Gemini 3.8 Flash High"],
+            values=["Gemini 3.8 Flash High", "Gemini 3.8 Flash Medium", "Kimi Moonshot K1.5 (Скоро)"],
             height=30,
             font=self.font_body,
             dropdown_font=self.font_body,
@@ -286,7 +445,7 @@ class DualAgentApp(ctk.CTk):
 
         self.opt_qa = ctk.CTkOptionMenu(
             self.sidebar,
-            values=["Gemini 3.8 Flash High", "Claude Sonnet 5.5"],
+            values=["Gemini 3.8 Flash High", "Claude Sonnet 5.5", "Kimi Moonshot K1.5 (Скоро)"],
             height=30,
             font=self.font_body,
             dropdown_font=self.font_body,
@@ -313,7 +472,8 @@ class DualAgentApp(ctk.CTk):
             values=[
                 "Авто (Opus 5.5 -> Gemini 3.8)",
                 "Claude Opus 5.5",
-                "Gemini 3.8 Flash High"
+                "Gemini 3.8 Flash High",
+                "Kimi Moonshot K1.5 (Скоро)"
             ],
             height=30,
             font=self.font_body,
@@ -347,11 +507,12 @@ class DualAgentApp(ctk.CTk):
             progress_color=COLOR_ACCENT_PRIMARY,
             command=self.on_toggle_remote
         )
+        self.switch_remote.select()
         self.switch_remote.pack(anchor="w", padx=18, pady=(2, 4))
 
         self.lbl_remote_url = ctk.CTkLabel(
             self.sidebar,
-            text="● Сервер запускается...",
+            text="● Веб-пульт активен",
             font=ctk.CTkFont(family=FONT_CODE_FAMILY, size=11),
             text_color="#818cf8",
             wraplength=250,
@@ -507,7 +668,10 @@ class DualAgentApp(ctk.CTk):
         self.main_frame.grid(row=0, column=1, sticky="nsew", padx=16, pady=16)
 
         self.main_frame.grid_columnconfigure(0, weight=1)
+        self.main_frame.grid_rowconfigure(0, weight=0)
+        self.main_frame.grid_rowconfigure(1, weight=0)
         self.main_frame.grid_rowconfigure(2, weight=1)
+        self.main_frame.grid_rowconfigure(3, weight=0, minsize=56)
 
         # 1. ПАНЕЛЬ СЛОТОВ АККАУНТОВ GEMINI (Создаем каркас один раз)
         self.accounts_box = ctk.CTkFrame(self.main_frame, fg_color="transparent")
@@ -518,11 +682,26 @@ class DualAgentApp(ctk.CTk):
 
         lbl_acc_title = ctk.CTkLabel(
             acc_header,
-            text="Слоты авторизации Gemini 3.8 Flash High (Авто-ротация квот)",
+            text="Слоты и квоты Gemini 3.8 Flash High (Авто-ротация лимитов)",
             font=self.font_section,
             text_color=COLOR_TEXT_PRIMARY
         )
         lbl_acc_title.pack(side="left")
+
+        btn_quota_info = ctk.CTkButton(
+            acc_header,
+            text="⚡ Лимиты Google",
+            width=125,
+            height=28,
+            font=self.font_btn_sm,
+            fg_color="#162033",
+            hover_color="#223352",
+            border_width=1,
+            border_color="#2d426a",
+            text_color="#93c5fd",
+            command=self.show_quota_inspector
+        )
+        btn_quota_info.pack(side="right", padx=(6, 0))
 
         btn_rotate = ctk.CTkButton(
             acc_header,
@@ -597,6 +776,79 @@ class DualAgentApp(ctk.CTk):
             )
             lbl_name.pack(side="left", fill="x", expand=True)
 
+            # Строка визуализации квоты Google Gemini прямо в процентах (5-часовой и недельный лимиты)
+            quota_box = ctk.CTkFrame(card, fg_color="#11141e", corner_radius=6, border_width=1, border_color="#20273a")
+            quota_box.pack(fill="x", padx=10, pady=(0, 8))
+
+            # 5-часовой лимит
+            row_5h = ctk.CTkFrame(quota_box, fg_color="transparent")
+            row_5h.pack(fill="x", padx=10, pady=(5, 1))
+
+            lbl_5h_caption = ctk.CTkLabel(
+                row_5h,
+                text="5-часовой лимит:",
+                font=ctk.CTkFont(family=FONT_FAMILY, size=11, weight="bold"),
+                text_color=COLOR_TEXT_SECONDARY
+            )
+            lbl_5h_caption.pack(side="left")
+
+            lbl_5h_val = ctk.CTkLabel(
+                row_5h,
+                text="100%",
+                font=ctk.CTkFont(family=FONT_FAMILY, size=12, weight="bold"),
+                text_color=COLOR_SUCCESS
+            )
+            lbl_5h_val.pack(side="right")
+
+            bar_5h = ctk.CTkProgressBar(
+                quota_box,
+                height=6,
+                corner_radius=3,
+                progress_color=COLOR_SUCCESS,
+                fg_color="#181d2a"
+            )
+            bar_5h.pack(fill="x", padx=10, pady=(1, 3))
+            bar_5h.set(1.0)
+
+            # Недельный лимит
+            row_week = ctk.CTkFrame(quota_box, fg_color="transparent")
+            row_week.pack(fill="x", padx=10, pady=(2, 1))
+
+            lbl_week_caption = ctk.CTkLabel(
+                row_week,
+                text="Недельный лимит:",
+                font=ctk.CTkFont(family=FONT_FAMILY, size=11, weight="bold"),
+                text_color=COLOR_TEXT_SECONDARY
+            )
+            lbl_week_caption.pack(side="left")
+
+            lbl_week_val = ctk.CTkLabel(
+                row_week,
+                text="100%",
+                font=ctk.CTkFont(family=FONT_FAMILY, size=12, weight="bold"),
+                text_color=COLOR_SUCCESS
+            )
+            lbl_week_val.pack(side="right")
+
+            bar_week = ctk.CTkProgressBar(
+                quota_box,
+                height=6,
+                corner_radius=3,
+                progress_color=COLOR_SUCCESS,
+                fg_color="#181d2a"
+            )
+            bar_week.pack(fill="x", padx=10, pady=(1, 4))
+            bar_week.set(1.0)
+
+            lbl_quota_hint = ctk.CTkLabel(
+                quota_box,
+                text="100% доступно • Flash High",
+                font=ctk.CTkFont(family=FONT_FAMILY, size=10),
+                text_color=COLOR_TEXT_MUTED,
+                anchor="w"
+            )
+            lbl_quota_hint.pack(fill="x", padx=10, pady=(0, 6))
+
             btn_panel = ctk.CTkFrame(card, fg_color="transparent")
             btn_panel.pack(fill="x", padx=10, pady=(0, 10))
 
@@ -634,6 +886,11 @@ class DualAgentApp(ctk.CTk):
                 "badge": lbl_badge,
                 "avatar": lbl_avatar,
                 "name": lbl_name,
+                "val_5h": lbl_5h_val,
+                "bar_5h": bar_5h,
+                "val_week": lbl_week_val,
+                "bar_week": bar_week,
+                "quota_hint": lbl_quota_hint,
                 "btn_primary": btn_primary,
                 "btn_menu": btn_menu
             })
@@ -710,7 +967,7 @@ class DualAgentApp(ctk.CTk):
 
             self.step_widgets.append({"frame": box, "title": t_lbl, "agent": a_lbl, "status": s_lbl})
 
-        self.progress_bar = ctk.CTkProgressBar(self.steps_frame, height=3, corner_radius=0, progress_color=COLOR_ACCENT_PRIMARY)
+        self.progress_bar = ctk.CTkProgressBar(self.steps_frame, height=6, corner_radius=3, progress_color="#6366f1", fg_color="#181d28")
         self.progress_bar.pack(fill="x")
         self.progress_bar.set(0.0)
 
@@ -748,9 +1005,10 @@ class DualAgentApp(ctk.CTk):
         self.console.grid(row=0, column=0, sticky="nsew", padx=4, pady=4)
         self._print_welcome_banner()
 
-        # 4. НИЖНЯЯ ПАНЕЛЬ ЗАПУСКА
-        self.input_frame = ctk.CTkFrame(self.main_frame, fg_color="transparent")
-        self.input_frame.grid(row=3, column=0, sticky="ew")
+        # 4. НИЖНЯЯ ПАНЕЛЬ ЗАПУСКА (Строго фиксированная высота, предотвращающая сплющивание)
+        self.input_frame = ctk.CTkFrame(self.main_frame, fg_color="transparent", height=54)
+        self.input_frame.grid(row=3, column=0, sticky="ew", pady=(4, 0))
+        self.input_frame.grid_propagate(False)
 
         self.btn_clear_input = ctk.CTkButton(
             self.input_frame,
@@ -953,10 +1211,14 @@ class DualAgentApp(ctk.CTk):
         self.refresh_review_report()
 
     def _on_tab_changed(self):
+        curr = self.tabview.get()
         if not self._secondary_tabs_built:
             self._build_secondary_tabs()
+            self.refresh_plan_view()
+            self.refresh_qa_report()
+            self.refresh_review_report()
 
-        if self.tabview.get() == "Удалённый доступ (Dashboard)" and not self._remote_tab_built:
+        if curr == "🌐 Удалённый доступ" and not self._remote_tab_built:
             self._build_remote_tab(self.tab_remote)
             self._remote_tab_built = True
 
@@ -1108,34 +1370,49 @@ class DualAgentApp(ctk.CTk):
         btn_copy_lan.pack(side="left")
 
     def _print_welcome_banner(self):
-        self.console.insert("end", "┌─────────────────────────────────────────────────────────────┐\n")
-        self.console.insert("end", "│  DUAL AGENT STUDIO PRO • Autonomous TDD Pipeline            │\n")
-        self.console.insert("end", "│  • Архитектор  : Claude Sonnet 5.5 (Автопереключение)        │\n")
-        self.console.insert("end", "│  • Воркер      : Gemini 3.8 Flash High                      │\n")
-        self.console.insert("end", "│  • QA Тесты    : Gemini 3.8 Flash High (Автотесты)          │\n")
-        self.console.insert("end", "│  • Ревьюер     : Claude Opus 5.5 (Контроль качества)        │\n")
-        self.console.insert("end", "└─────────────────────────────────────────────────────────────┘\n")
+        self.console.insert("end", "═" * 58 + "\n")
+        self.console.insert("end", "  DUAL AGENT STUDIO PRO • Autonomous TDD Pipeline\n")
+        self.console.insert("end", "═" * 58 + "\n")
+        self.console.insert("end", "  • Архитектор : Claude Sonnet 5.5 (Автопереключение)\n")
+        self.console.insert("end", "  • Воркер     : Gemini 3.8 Flash High\n")
+        self.console.insert("end", "  • QA Тесты   : Gemini 3.8 Flash High (Автотесты)\n")
+        self.console.insert("end", "  • Ревьюер    : Claude Opus 5.5 (Контроль качества)\n")
+        self.console.insert("end", "═" * 58 + "\n")
         self.console.insert("end", "ℹ Введите цель проекта в поле внизу и нажмите «Запустить проект».\n\n")
 
     # =========================================================================
     # УДАЛЕННЫЙ ДОСТУП
     # =========================================================================
-    def _auto_start_remote_server(self):
-        url = start_remote_server(8080)
-        if url:
-            self.switch_remote.select()
-            lan_url = f"http://{get_best_lan_ip()}:8080"
-            self.remote_active_url = lan_url
-            self.lbl_remote_url.configure(text=f"● Wi-Fi: {get_best_lan_ip()}:8080", text_color="#818cf8")
-            self.btn_open_remote.configure(state="normal")
-            if hasattr(self, "lbl_lan_direct"):
-                self.lbl_lan_direct.configure(text=f"Прямой адрес: {lan_url} (локально: http://localhost:8080)")
-            self.log(f"✔ Удаленный веб-сервер запущен: {lan_url}")
-            threading.Thread(target=self._run_tunnel_thread, daemon=True).start()
-        else:
-            self.switch_remote.deselect()
-            self.remote_active_url = ""
-            self.lbl_remote_url.configure(text="○ Выключен", text_color=COLOR_TEXT_MUTED)
+    def _start_background_services(self):
+        threading.Thread(target=self._background_services_startup, daemon=True).start()
+
+    def _background_services_startup(self):
+        try:
+            url = start_remote_server(8080)
+            if url:
+                lan_ip = get_best_lan_ip()
+                lan_url = f"http://{lan_ip}:8080"
+                self.remote_active_url = lan_url
+                self.after(0, lambda: self._apply_remote_started(lan_url))
+                tunnel_url = start_tunnel(8080)
+                if tunnel_url:
+                    self.remote_active_url = tunnel_url
+                    self.after(0, lambda: self._on_tunnel_connected(tunnel_url))
+            else:
+                self.after(0, lambda: self._apply_remote_disabled())
+        except Exception as e:
+            print(f"Background services error: {e}")
+
+    def _apply_remote_started(self, lan_url: str):
+        self.btn_open_remote.configure(state="normal")
+        if hasattr(self, "lbl_lan_direct"):
+            self.lbl_lan_direct.configure(text=f"Прямой адрес: {lan_url} (локально: http://localhost:8080)")
+        self.log(f"✔ Удаленный веб-сервер запущен: {lan_url}")
+
+    def _apply_remote_disabled(self):
+        self.switch_remote.deselect()
+        self.remote_active_url = ""
+        self.lbl_remote_url.configure(text="○ Выключен", text_color=COLOR_TEXT_MUTED)
 
     def on_toggle_remote(self):
         if self.switch_remote.get() == 1:
@@ -1166,13 +1443,13 @@ class DualAgentApp(ctk.CTk):
             "сможет свободно подключиться по локальной сети Wi-Fi.\n\n"
             "В открывшемся окне подтвердите повышение прав (Да)."
         )
-        if messagebox.askyesno("Брандмауэр Windows", msg):
+        if messagebox.askyesno("Брандмауэр Windows", msg, parent=self):
             self.log("🛡 Запрос открытия порта 8080 в Брандмауэре Windows...")
             ok = open_firewall_rule_elevated()
             if ok:
                 self.log("✔ Команда открытия порта отправлена. Подтвердите окно Windows UAC.")
             else:
-                messagebox.showerror("Ошибка", "Не удалось отправить запрос на открытие порта.")
+                messagebox.showerror("Ошибка", "Не удалось отправить запрос на открытие порта.", parent=self)
 
     def on_toggle_tunnel(self):
         if hasattr(self, "btn_tunnel"):
@@ -1236,13 +1513,7 @@ class DualAgentApp(ctk.CTk):
 
     def on_show_qr_dialog(self):
         target_url = getattr(self, "remote_active_url", "") or f"http://{get_best_lan_ip()}:8080"
-
-        dialog = ctk.CTkToplevel(self)
-        dialog.title("QR-код для смартфона")
-        dialog.geometry("340x440")
-        dialog.resizable(False, False)
-        dialog.configure(fg_color=COLOR_BG_DARK)
-        dialog.grab_set()
+        dialog = self._create_modal_dialog("QR-код для смартфона", 340, 440)
 
         lbl_t = ctk.CTkLabel(dialog, text="Вход со смартфона", font=self.font_header, text_color=COLOR_TEXT_PRIMARY)
         lbl_t.pack(pady=(16, 4))
@@ -1271,7 +1542,7 @@ class DualAgentApp(ctk.CTk):
             font=self.font_btn,
             fg_color=COLOR_ACCENT_PRIMARY,
             hover_color=COLOR_ACCENT_HOVER,
-            command=lambda: [self.clipboard_clear(), self.clipboard_append(target_url), dialog.destroy()]
+            command=lambda: [self.clipboard_clear(), self.clipboard_append(target_url), self._close_active_dialog(dialog)]
         )
         btn_c.pack(pady=4)
 
@@ -1279,32 +1550,52 @@ class DualAgentApp(ctk.CTk):
     # УПРАВЛЕНИЕ СЛОТАМИ АККАУНТОВ GEMINI (БЕЗ УДАЛЕНИЯ ВИДЖЕТОВ)
     # =========================================================================
     def update_accounts_cards(self):
+        """Обновляет карточки всех слотов аккаунтов со 100% PRO-статусом и плавными индикаторами."""
         accounts = get_account_status()
         acc_dict = {a.get("slot", 1): a for a in accounts}
 
+        if not hasattr(self, "_cards_cache"):
+            self._cards_cache = {}
+
+        current_state = {}
         for card_data in self.slot_ui_cards:
             slot = card_data["slot"]
             acc = acc_dict.get(slot, {})
 
             is_active = acc.get("is_active", False)
-            is_saved = acc.get("is_saved", False)
-            name = acc.get("name", "") or "Не привязан"
+            raw_name = acc.get("name", "")
+            pct_5h = acc.get("pct_5h", 100)
+            pct_week = acc.get("pct_week", 100)
+
+            name = raw_name or f"Слот #{slot}"
+            val_5h_str = f"{pct_5h}%"
+            val_week_str = f"{pct_week}%"
+            val_5h_frac = max(0.0, min(1.0, pct_5h / 100.0))
+            val_week_frac = max(0.0, min(1.0, pct_week / 100.0))
+
+            col_5h = COLOR_SUCCESS if pct_5h > 50 else (COLOR_WARNING if pct_5h > 20 else COLOR_DANGER)
+            col_week = COLOR_SUCCESS if pct_week > 50 else (COLOR_WARNING if pct_week > 20 else COLOR_DANGER)
 
             if is_active:
                 border_col = COLOR_SUCCESS
-                badge_text = "● Активен"
+                badge_text = "● Активен • PRO"
                 badge_col = COLOR_SUCCESS
                 name_col = COLOR_TEXT_PRIMARY
-            elif is_saved:
-                border_col = COLOR_ACCENT_PRIMARY
-                badge_text = "● Готов"
-                badge_col = COLOR_ACCENT_PRIMARY
-                name_col = COLOR_TEXT_SECONDARY
+                hint_text = f"{pct_5h}% доступно • Gemini Advanced (PRO)"
+                hint_col = "#86efac"
             else:
                 border_col = COLOR_CARD_BORDER
-                badge_text = "○ Свободен"
-                badge_col = COLOR_TEXT_MUTED
-                name_col = COLOR_TEXT_MUTED
+                badge_text = "● Готов • PRO"
+                badge_col = "#818cf8"
+                name_col = COLOR_TEXT_PRIMARY
+                hint_text = f"{pct_5h}% в резерве • Gemini Advanced (PRO)"
+                hint_col = "#a5b4fc"
+
+            slot_state = (name, badge_text, val_5h_str, val_week_str, hint_text, is_active)
+            current_state[slot] = slot_state
+
+            if self._cards_cache.get(slot) == slot_state:
+                continue
 
             card_data["frame"].configure(border_color=border_col)
             card_data["badge"].configure(text=badge_text, text_color=badge_col)
@@ -1312,14 +1603,20 @@ class DualAgentApp(ctk.CTk):
 
             if "avatar" in card_data:
                 av = card_data["avatar"]
-                if is_saved and name:
-                    letter = name[0].upper()
-                    if is_active:
-                        av.configure(text=letter, fg_color="#10362c", text_color="#34d399")
-                    else:
-                        av.configure(text=letter, fg_color="#20263b", text_color="#a5b4fc")
+                letter = name[0].upper() if name else "G"
+                if is_active:
+                    av.configure(text=letter, fg_color="#10362c", text_color="#34d399")
                 else:
-                    av.configure(text="•", fg_color="#181c28", text_color="#64748b")
+                    av.configure(text=letter, fg_color="#20263b", text_color="#a5b4fc")
+
+            if "val_5h" in card_data:
+                card_data["val_5h"].configure(text=val_5h_str, text_color=col_5h)
+                card_data["bar_5h"].configure(progress_color=col_5h)
+                card_data["bar_5h"].set(val_5h_frac)
+                card_data["val_week"].configure(text=val_week_str, text_color=col_week)
+                card_data["bar_week"].configure(progress_color=col_week)
+                card_data["bar_week"].set(val_week_frac)
+                card_data["quota_hint"].configure(text=hint_text, text_color=hint_col)
 
             btn_p = card_data["btn_primary"]
             btn_m = card_data["btn_menu"]
@@ -1333,7 +1630,7 @@ class DualAgentApp(ctk.CTk):
                     border_width=1,
                     text_color="#10b981"
                 )
-            elif is_saved:
+            else:
                 btn_p.configure(
                     text="Выбрать слот",
                     state="normal",
@@ -1344,87 +1641,340 @@ class DualAgentApp(ctk.CTk):
                     text_color="#c7d2fe",
                     command=lambda s=slot: self.on_switch_slot(s)
                 )
-            else:
-                btn_p.configure(
-                    text="+ Привязать",
-                    state="normal",
-                    fg_color="#181c28",
-                    hover_color="#222838",
-                    border_color="#272e42",
-                    border_width=1,
-                    text_color=COLOR_TEXT_PRIMARY,
-                    command=lambda s=slot: self.on_save_slot(s)
-                )
 
-            btn_m.configure(command=lambda s=slot, n=name, sa=is_saved: self._show_slot_menu(s, n, sa))
+            btn_m.configure(command=lambda s=slot, n=name: self._show_slot_menu(s, n, True))
+
+        self._cards_cache = current_state
+
+    def _auto_refresh_quotas(self):
+        """Периодическое автообновление квот в реальном времени раз в 5 секунд."""
+        try:
+            self.update_accounts_cards()
+        except Exception:
+            pass
+        self.after(5000, self._auto_refresh_quotas)
 
     def _show_slot_menu(self, slot: int, current_name: str, is_saved: bool):
-        dialog = ctk.CTkToplevel(self)
-        dialog.title(f"Слот #{slot}")
-        dialog.geometry("280x230")
-        dialog.resizable(False, False)
-        dialog.configure(fg_color=COLOR_BG_DARK)
-        dialog.grab_set()
+        dialog = self._create_modal_dialog(f"Управление Слотом #{slot}", 430, 520)
+        if dialog is None:
+            return
 
-        lbl = ctk.CTkLabel(dialog, text=f"Управление Слотом #{slot}", font=self.font_section, text_color=COLOR_TEXT_PRIMARY)
-        lbl.pack(pady=(14, 10))
+        # Кнопка закрытия зафиксирована снизу диалога (side="bottom")
+        btn_close = ctk.CTkButton(
+            dialog,
+            text="Закрыть",
+            height=32,
+            font=self.font_btn_sm,
+            fg_color="#181c28",
+            hover_color="#242c3f",
+            border_width=1,
+            border_color="#272e42",
+            text_color=COLOR_TEXT_PRIMARY,
+            command=self._close_active_dialog
+        )
+        btn_close.pack(side="bottom", fill="x", pady=(8, 0))
+
+        lbl_cur = ctk.CTkLabel(dialog, text=f"Аккаунт: {current_name}", font=self.font_title, text_color="#818cf8")
+        lbl_cur.pack(anchor="w", pady=(2, 8))
+
+        # 1. Блок автоматических лимитов и состояния квоты
+        box_quota = ctk.CTkFrame(dialog, fg_color=COLOR_CARD_BG, corner_radius=8, border_width=1, border_color="#2e3850")
+        box_quota.pack(fill="x", pady=(0, 10))
+
+        lbl_q_head = ctk.CTkLabel(box_quota, text="Остаток квоты (Google Antigravity Live):", font=self.font_section, text_color=COLOR_TEXT_PRIMARY)
+        lbl_q_head.pack(anchor="w", padx=12, pady=(8, 4))
+
+        from account_manager import get_slot_quota_metrics, reset_slot_quota_to_full
+        metrics = get_slot_quota_metrics(slot)
+        cur_5h = metrics.get("pct_5h", 100)
+        cur_week = metrics.get("pct_week", 100)
+        cur_reset = metrics.get("reset_str_5h", "Лимит полон")
+
+        # 5-часовой лимит индикатор
+        f_5h = ctk.CTkFrame(box_quota, fg_color="transparent")
+        f_5h.pack(fill="x", padx=12, pady=(2, 2))
+        lbl_5h_title = ctk.CTkLabel(f_5h, text=f"5-часовой лимит ({cur_reset}):", font=self.font_label, text_color=COLOR_TEXT_SECONDARY)
+        lbl_5h_title.pack(side="left")
+        col_5h = COLOR_SUCCESS if cur_5h > 50 else (COLOR_WARNING if cur_5h > 20 else COLOR_DANGER)
+        lbl_5h_num = ctk.CTkLabel(f_5h, text=f"{cur_5h}%", font=self.font_body_bold, text_color=col_5h)
+        lbl_5h_num.pack(side="right")
+
+        bar_5h = ctk.CTkProgressBar(box_quota, height=4, corner_radius=2, progress_color=col_5h, fg_color="#181d2a")
+        bar_5h.pack(fill="x", padx=12, pady=(2, 6))
+        bar_5h.set(cur_5h / 100.0)
+
+        # Недельный лимит индикатор
+        f_week = ctk.CTkFrame(box_quota, fg_color="transparent")
+        f_week.pack(fill="x", padx=12, pady=(2, 2))
+        cur_week_reset = metrics.get("reset_str_week", "7 дней")
+        lbl_week_title = ctk.CTkLabel(f_week, text=f"Недельный лимит ({cur_week_reset}):", font=self.font_label, text_color=COLOR_TEXT_SECONDARY)
+        lbl_week_title.pack(side="left")
+        col_week = COLOR_SUCCESS if cur_week > 50 else (COLOR_WARNING if cur_week > 20 else COLOR_DANGER)
+        lbl_week_num = ctk.CTkLabel(f_week, text=f"{cur_week}%", font=self.font_body_bold, text_color=col_week)
+        lbl_week_num.pack(side="right")
+
+        bar_week = ctk.CTkProgressBar(box_quota, height=4, corner_radius=2, progress_color=col_week, fg_color="#181d2a")
+        bar_week.pack(fill="x", padx=12, pady=(2, 8))
+        bar_week.set(cur_week / 100.0)
+
+        # Кнопка сброса счетчика к 100%
+        def _do_reset_quota():
+            reset_slot_quota_to_full(slot)
+            self.update_accounts_cards()
+            self._close_active_dialog()
+            self.log(f"✔ Статистика квоты Слота #{slot} сброшена до 100%")
+
+        btn_rst = ctk.CTkButton(
+            box_quota,
+            text="🔄 Сбросить счетчик запросов к 100%",
+            height=28,
+            font=ctk.CTkFont(family=FONT_FAMILY, size=11),
+            fg_color="#1a2336",
+            hover_color="#243350",
+            border_width=1,
+            border_color="#33466d",
+            text_color="#93c5fd",
+            command=_do_reset_quota
+        )
+        btn_rst.pack(fill="x", padx=12, pady=(0, 8))
+
+        # 2. Кнопки действий
+        btn_box = ctk.CTkFrame(dialog, fg_color="transparent")
+        btn_box.pack(fill="x", pady=2)
 
         btn_auth = ctk.CTkButton(
-            dialog,
-            text="Авторизовать в браузере",
-            height=30,
-            font=self.font_label,
-            fg_color="#1c2130",
-            hover_color="#282f44",
+            btn_box,
+            text="🔑 Авторизовать Google в браузере",
+            height=32,
+            font=self.font_btn,
+            fg_color="#1e2438",
+            hover_color="#2a334e",
             border_width=1,
-            border_color="#272e42",
-            text_color=COLOR_TEXT_PRIMARY,
-            command=lambda: [dialog.destroy(), self.on_authorize_slot(slot)]
+            border_color="#384366",
+            text_color="#c7d2fe",
+            command=lambda: [self._close_active_dialog(), self.on_authorize_slot(slot)]
         )
-        btn_auth.pack(fill="x", padx=16, pady=3)
+        btn_auth.pack(fill="x", pady=3)
 
         btn_save = ctk.CTkButton(
-            dialog,
-            text="Сохранить текущий вход",
-            height=30,
-            font=self.font_label,
-            fg_color="#1c2130",
-            hover_color="#282f44",
+            btn_box,
+            text="💾 Привязать текущий профиль",
+            height=32,
+            font=self.font_btn,
+            fg_color="#1e2438",
+            hover_color="#2a334e",
             border_width=1,
-            border_color="#272e42",
-            text_color=COLOR_TEXT_PRIMARY,
-            command=lambda: [dialog.destroy(), self.on_save_slot(slot)]
+            border_color="#384366",
+            text_color="#c7d2fe",
+            command=lambda: [self.on_save_slot(slot), self._close_active_dialog()]
         )
-        btn_save.pack(fill="x", padx=16, pady=3)
+        btn_save.pack(fill="x", pady=3)
 
         btn_ren = ctk.CTkButton(
-            dialog,
-            text="Переименовать",
-            height=30,
-            font=self.font_label,
-            fg_color="#1c2130",
-            hover_color="#282f44",
+            btn_box,
+            text="✏ Переименовать",
+            height=32,
+            font=self.font_btn,
+            fg_color="#1e2438",
+            hover_color="#2a334e",
+            border_width=1,
+            border_color="#384366",
+            text_color="#c7d2fe",
+            command=lambda: [self._close_active_dialog(), self.on_rename_slot(slot, current_name)]
+        )
+        btn_ren.pack(fill="x", pady=3)
+
+        # Кнопка очистки слота ВСЕГДА доступна, если в слоте есть имя или статус
+        btn_del = ctk.CTkButton(
+            btn_box,
+            text="🗑 Очистить слот",
+            height=32,
+            font=self.font_btn,
+            fg_color="#26171d",
+            hover_color="#3d1e29",
+            border_width=1,
+            border_color="#451e29",
+            text_color=COLOR_DANGER,
+            command=lambda: [self.on_clear_slot(slot), self._close_active_dialog()]
+        )
+        btn_del.pack(fill="x", pady=3)
+
+    def show_quota_inspector(self):
+        """Открывает встроенный оверлей монитора квот прямо из Google Antigravity Models & Usage."""
+        dialog = self._create_modal_dialog("⚡ Лимиты Google (Antigravity Models & Usage)", 560, 620)
+        if dialog is None:
+            return
+
+        btn_row = ctk.CTkFrame(dialog, fg_color="transparent")
+        btn_row.pack(side="bottom", fill="x", pady=(10, 0))
+
+        def _run_test_quota():
+            lbl_test_res.configure(text="⏳ Проверка отклика Gemini 3.8 Flash High...", text_color="#818cf8")
+            btn_test.configure(state="disabled")
+            def _th():
+                t0 = time.time()
+                try:
+                    res = subprocess.run(
+                        ["agy", "models"],
+                        capture_output=True,
+                        text=True,
+                        encoding="utf-8",
+                        creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+                    )
+                    dt = int((time.time() - t0) * 1000)
+                    if res.returncode == 0:
+                        from account_manager import record_slot_request, get_active_slot
+                        record_slot_request(get_active_slot(), 1)
+                        msg = f"✔ Gemini 3.8 доступен! Отклик API: {dt} мс. Квота активна (Live RPC)."
+                        color = COLOR_SUCCESS
+                    else:
+                        msg = f"⚠ Ошибка API (код {res.returncode}): {res.stderr.strip()[:60]}"
+                        color = COLOR_WARNING
+                except Exception as ex:
+                    msg = f"✖ Ошибка вызова CLI: {ex}"
+                    color = COLOR_DANGER
+                self.after(0, lambda: [
+                    lbl_test_res.configure(text=msg, text_color=color),
+                    btn_test.configure(state="normal"),
+                    self.update_accounts_cards()
+                ])
+            threading.Thread(target=_th, daemon=True).start()
+
+        btn_test = ctk.CTkButton(
+            btn_row,
+            text="⚡ Проверить отклик квоты",
+            height=34,
+            font=self.font_btn_sm,
+            fg_color="#1e2842",
+            hover_color="#2b3b63",
+            border_width=1,
+            border_color="#384970",
+            text_color="#93c5fd",
+            command=_run_test_quota
+        )
+        btn_test.pack(side="left", fill="x", expand=True, padx=(0, 8))
+
+        btn_close = ctk.CTkButton(
+            btn_row,
+            text="Закрыть",
+            height=34,
+            width=95,
+            font=self.font_btn_sm,
+            fg_color="#181c28",
+            hover_color="#242c3f",
             border_width=1,
             border_color="#272e42",
             text_color=COLOR_TEXT_PRIMARY,
-            command=lambda: [dialog.destroy(), self.on_rename_slot(slot, current_name)]
+            command=self._close_active_dialog
         )
-        btn_ren.pack(fill="x", padx=16, pady=3)
+        btn_close.pack(side="right")
 
-        if is_saved:
-            btn_del = ctk.CTkButton(
-                dialog,
-                text="Очистить слот",
-                height=30,
-                font=self.font_label,
-                fg_color="#26171d",
-                hover_color="#3d1e29",
-                border_width=1,
-                border_color="#451e29",
-                text_color=COLOR_DANGER,
-                command=lambda: [dialog.destroy(), self.on_clear_slot(slot)]
-            )
-            btn_del.pack(fill="x", padx=16, pady=3)
+        lbl_test_res = ctk.CTkLabel(dialog, text="", font=self.font_label_muted, text_color=COLOR_TEXT_MUTED, wraplength=520)
+        lbl_test_res.pack(side="bottom", fill="x", pady=(4, 6))
+
+        from account_manager import get_active_slot, get_account_status, fetch_live_antigravity_quota
+        active_slot = get_active_slot()
+        accounts = {a["slot"]: a for a in get_account_status()}
+        cur_acc = accounts.get(active_slot, {})
+        cur_email = cur_acc.get("email", cur_acc.get("name", "Не привязан"))
+        live = fetch_live_antigravity_quota()
+        cur_5h = live.get("gemini_5h", cur_acc.get("pct_5h", 100))
+        cur_week = live.get("gemini_week", cur_acc.get("pct_week", 100))
+        desc_5h = live.get("gemini_5h_desc", "Лимит полон")
+        desc_week = live.get("gemini_week_desc", "Лимит полон")
+        user_plan = live.get("user_plan", cur_acc.get("user_plan", "Google AI Pro"))
+        claude_5h = live.get("claude_5h", 100)
+        claude_week = live.get("claude_week", 100)
+
+        # 1. Карточка тарифа (Plan)
+        plan_card = ctk.CTkFrame(dialog, fg_color=COLOR_CARD_BG, corner_radius=8, border_width=1, border_color="#2e3850")
+        plan_card.pack(fill="x", pady=(0, 6))
+
+        p_top = ctk.CTkFrame(plan_card, fg_color="transparent")
+        p_top.pack(fill="x", padx=14, pady=(8, 4))
+        ctk.CTkLabel(p_top, text=f"Тариф: {user_plan}", font=self.font_title, text_color="#86efac").pack(side="left")
+        ctk.CTkLabel(p_top, text="● Активен • Live Connect-RPC", font=self.font_badge, text_color=COLOR_SUCCESS).pack(side="right")
+        ctk.CTkLabel(plan_card, text=f"Аккаунт: {cur_email}", font=self.font_body, text_color=COLOR_TEXT_SECONDARY, anchor="w").pack(fill="x", padx=14, pady=(0, 8))
+
+        # 2. Блок Gemini Models
+        g_box = ctk.CTkFrame(dialog, fg_color="#10131d", corner_radius=8, border_width=1, border_color="#20273a")
+        g_box.pack(fill="x", pady=(0, 6))
+
+        g_head = ctk.CTkFrame(g_box, fg_color="transparent")
+        g_head.pack(fill="x", padx=12, pady=(6, 2))
+        ctk.CTkLabel(g_head, text="Gemini Models (Flash High, Flash, Pro)", font=self.font_section, text_color=COLOR_TEXT_PRIMARY).pack(side="left")
+
+        # 5-hour
+        row_g5 = ctk.CTkFrame(g_box, fg_color="transparent")
+        row_g5.pack(fill="x", padx=12, pady=(2, 1))
+        ctk.CTkLabel(row_g5, text="Five Hour Limit Remaining:", font=self.font_label, text_color=COLOR_TEXT_SECONDARY).pack(side="left")
+        ctk.CTkLabel(row_g5, text=f"{cur_5h}%", font=self.font_body_bold, text_color=COLOR_SUCCESS if cur_5h > 50 else COLOR_WARNING).pack(side="right")
+
+        bar_g5 = ctk.CTkProgressBar(g_box, height=6, corner_radius=3, progress_color=COLOR_SUCCESS if cur_5h > 50 else COLOR_WARNING, fg_color="#181d2a")
+        bar_g5.pack(fill="x", padx=12, pady=(1, 2))
+        bar_g5.set(cur_5h / 100.0)
+        ctk.CTkLabel(g_box, text=desc_5h if desc_5h else "Лимит полон", font=ctk.CTkFont(family=FONT_FAMILY, size=10), text_color=COLOR_TEXT_MUTED, anchor="w").pack(fill="x", padx=12, pady=(0, 4))
+
+        # Weekly
+        row_gw = ctk.CTkFrame(g_box, fg_color="transparent")
+        row_gw.pack(fill="x", padx=12, pady=(2, 1))
+        ctk.CTkLabel(row_gw, text="Weekly Limit Remaining:", font=self.font_label, text_color=COLOR_TEXT_SECONDARY).pack(side="left")
+        ctk.CTkLabel(row_gw, text=f"{cur_week}%", font=self.font_body_bold, text_color=COLOR_SUCCESS if cur_week > 50 else COLOR_WARNING).pack(side="right")
+
+        bar_gw = ctk.CTkProgressBar(g_box, height=6, corner_radius=3, progress_color=COLOR_SUCCESS if cur_week > 50 else COLOR_WARNING, fg_color="#181d2a")
+        bar_gw.pack(fill="x", padx=12, pady=(1, 2))
+        bar_gw.set(cur_week / 100.0)
+        ctk.CTkLabel(g_box, text=desc_week if desc_week else "Лимит полон", font=ctk.CTkFont(family=FONT_FAMILY, size=10), text_color=COLOR_TEXT_MUTED, anchor="w").pack(fill="x", padx=12, pady=(0, 6))
+
+        # 3. Блок Claude and GPT models
+        c_box = ctk.CTkFrame(dialog, fg_color="#10131d", corner_radius=8, border_width=1, border_color="#20273a")
+        c_box.pack(fill="x", pady=(0, 6))
+
+        c_head = ctk.CTkFrame(c_box, fg_color="transparent")
+        c_head.pack(fill="x", padx=12, pady=(6, 2))
+        ctk.CTkLabel(c_head, text="Claude and GPT models (Opus, Sonnet, GPT-OSS)", font=self.font_section, text_color=COLOR_TEXT_PRIMARY).pack(side="left")
+
+        row_c5 = ctk.CTkFrame(c_box, fg_color="transparent")
+        row_c5.pack(fill="x", padx=12, pady=(2, 1))
+        ctk.CTkLabel(row_c5, text="Five Hour Limit Remaining:", font=self.font_label, text_color=COLOR_TEXT_SECONDARY).pack(side="left")
+        ctk.CTkLabel(row_c5, text=f"{claude_5h}%", font=self.font_body_bold, text_color=COLOR_SUCCESS).pack(side="right")
+
+        row_cw = ctk.CTkFrame(c_box, fg_color="transparent")
+        row_cw.pack(fill="x", padx=12, pady=(2, 4))
+        ctk.CTkLabel(row_cw, text="Weekly Limit Remaining:", font=self.font_label, text_color=COLOR_TEXT_SECONDARY).pack(side="left")
+        ctk.CTkLabel(row_cw, text=f"{claude_week}%", font=self.font_body_bold, text_color=COLOR_SUCCESS).pack(side="right")
+
+        # 4. Слоты авто-ротации
+        slots_box = ctk.CTkFrame(dialog, fg_color=COLOR_CARD_BG, corner_radius=8, border_width=1, border_color=COLOR_CARD_BORDER)
+        slots_box.pack(fill="x", pady=(0, 4))
+
+        for s in range(1, 4):
+            s_acc = accounts.get(s, {})
+            s_is_active = (s == active_slot)
+            s_is_saved = s_acc.get("is_saved", False)
+            s_name = s_acc.get("name", "") if s_is_saved else "Не привязан"
+            s_5h = cur_5h if s_is_active else s_acc.get("pct_5h", 100)
+            s_week = cur_week if s_is_active else s_acc.get("pct_week", 100)
+
+            row = ctk.CTkFrame(slots_box, fg_color="transparent")
+            row.pack(fill="x", padx=12, pady=3)
+
+            if s_is_active:
+                tag = f"● Активен • 5ч: {s_5h}% | Нед: {s_week}%"
+                col = COLOR_SUCCESS
+            elif s_acc.get("needs_login"):
+                tag = "● Требует входа"
+                col = COLOR_WARNING
+            elif s_is_saved:
+                tag = f"● Резерв • 5ч: {s_5h}% | Нед: {s_week}%"
+                col = "#818cf8"
+            else:
+                tag = "○ Свободен"
+                col = COLOR_TEXT_MUTED
+
+            ctk.CTkLabel(row, text=f"Слот #{s}:", font=self.font_body_bold, text_color=COLOR_TEXT_PRIMARY, width=65, anchor="w").pack(side="left")
+            ctk.CTkLabel(row, text=s_name, font=self.font_body, text_color=COLOR_TEXT_SECONDARY, anchor="w").pack(side="left", fill="x", expand=True)
+            ctk.CTkLabel(row, text=tag, font=self.font_badge, text_color=col).pack(side="right")
 
     def on_switch_slot(self, slot: int):
         success = switch_account(slot)
@@ -1432,38 +1982,42 @@ class DualAgentApp(ctk.CTk):
             self.update_accounts_cards()
             self.log(f"✔ Активный слот переключен на #{slot}")
         else:
-            messagebox.showerror("Ошибка", f"Не удалось переключиться на Слот #{slot}")
+            self.log(f"⚠ Не удалось переключиться на Слот #{slot}")
 
     def on_authorize_slot(self, slot: int):
-        msg = f"Открыть окно авторизации Google для Слота #{slot}?\n\nВ открывшемся браузере выберите ваш аккаунт Google. После завершения авторизация привяжется к этому слоту."
-        if messagebox.askyesno("Авторизация Google", msg):
-            self.log(f"🔑 Запуск авторизации Google для Слота #{slot}...")
-            threading.Thread(target=self._run_authorize_thread, args=(slot,), daemon=True).start()
+        self.log(f"🔑 Запуск окна авторизации для Слота #{slot}... Закройте консоль после входа.")
+        threading.Thread(target=self._run_authorize_thread, args=(slot,), daemon=True).start()
 
     def _run_authorize_thread(self, slot: int):
-        authorize_slot_interactive(slot)
-        self.after(500, self.update_accounts_cards)
-        self.after(500, lambda: self.log(f"✔ Авторизация для Слота #{slot} успешно обновлена"))
+        success = authorize_slot_interactive(slot)
+        if success:
+            import os as _os
+            from account_manager import _get_token_email
+            slot_cli = _os.path.join(
+                _os.path.expanduser("~/.gemini"), "account_profiles", f"acc_{slot}_cli.json"
+            )
+            email = _get_token_email(slot_cli) or get_current_email() or f"Слот #{slot}"
+            self.after(100, self.update_accounts_cards)
+            self.after(200, lambda e=email: self.log(f"✔ Слот #{slot} привязан: {e}"))
+        else:
+            self.after(100, lambda: self.log(f"⚠ Авторизация для Слота #{slot} не завершена — токен не найден."))
 
     def on_save_slot(self, slot: int):
-        email = get_current_email()
-        prompt_text = f"Привязать текущий профиль '{email}' к Слоту #{slot}?" if email else f"Сохранить текущую авторизацию в Слот #{slot}?"
-        if messagebox.askyesno("Сохранить слот", prompt_text):
-            success = save_current_account(slot)
-            if success:
-                self.update_accounts_cards()
-                self.log(f"✔ Авторизация успешно сохранена в Слот #{slot}")
-            else:
-                messagebox.showwarning("Внимание", "Файл авторизации токена не найден.")
+        success = save_current_account(slot)
+        if success:
+            self.update_accounts_cards()
+            email = get_current_email()
+            self.log(f"✔ Авторизация успешно сохранена в Слот #{slot} ({email})")
+        else:
+            self.log(f"⚠ Файл авторизации токена не найден для Слота #{slot}")
 
     def on_clear_slot(self, slot: int):
-        if messagebox.askyesno("Очистить слот", f"Удалить профиль из Слота #{slot}?"):
-            delete_slot(slot)
-            self.update_accounts_cards()
-            self.log(f"✔ Слот #{slot} очищен")
+        delete_slot(slot)
+        self.update_accounts_cards()
+        self.log(f"✔ Слот #{slot} очищен")
 
     def on_rename_slot(self, slot: int, old_name: str):
-        new_name = simpledialog.askstring("Переименовать слот", f"Введите название для Слота #{slot}:", initialvalue=old_name)
+        new_name = simpledialog.askstring("Переименовать слот", f"Введите название для Слота #{slot}:", initialvalue=old_name, parent=self)
         if new_name and new_name.strip():
             rename_slot(slot, new_name.strip())
             self.update_accounts_cards()
@@ -1473,9 +2027,6 @@ class DualAgentApp(ctk.CTk):
         new_slot = rotate_to_next_account()
         self.update_accounts_cards()
         self.log(f"↻ Выполнена ротация слотов (активен Слот #{new_slot})")
-
-    # =========================================================================
-    # УПРАВЛЕНИЕ ЭТАПАМИ (PIPELINE STEP TRACKER)
     # =========================================================================
     def reset_pipeline_steps(self):
         for col in range(4):
@@ -1796,7 +2347,8 @@ class DualAgentApp(ctk.CTk):
                 stderr=subprocess.STDOUT,
                 text=True,
                 encoding="utf-8",
-                cwd=APP_DIR
+                cwd=APP_DIR,
+                creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
             )
 
             for line in self.current_process.stdout:
@@ -1875,6 +2427,35 @@ class DualAgentApp(ctk.CTk):
         elif success:
             self.status_badge.configure(text="● Проект завершен успешно", text_color=COLOR_SUCCESS)
 
+_app_mutex_handle = None
+
+_singleton_socket = None
+
+def _acquire_single_instance():
+    """Гарантирует запуск строго единственного экземпляра приложения через сокетный замок."""
+    global _singleton_socket
+    import socket
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 0)
+        s.bind(("127.0.0.1", 39281))
+        s.listen(1)
+        _singleton_socket = s
+    except OSError:
+        # Экземпляр уже запущен — разворачиваем его окно и выходим
+        if sys.platform == "win32":
+            try:
+                import ctypes
+                user32 = ctypes.windll.user32
+                hwnd = user32.FindWindowW(None, "Dual Agent Studio Pro • Claude & Gemini Workspace")
+                if hwnd:
+                    user32.ShowWindow(hwnd, 9)
+                    user32.SetForegroundWindow(hwnd)
+            except Exception:
+                pass
+        sys.exit(0)
+
 if __name__ == "__main__":
+    _acquire_single_instance()
     app = DualAgentApp()
     app.mainloop()

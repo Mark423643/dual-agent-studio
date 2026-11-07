@@ -4,7 +4,7 @@ import sys
 import time
 import json
 import threading
-from account_manager import rotate_to_next_account
+from account_manager import rotate_to_next_account, record_slot_request, record_slot_rate_limit
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
@@ -216,6 +216,10 @@ def review_code_with_gemini_fallback(goal: str, code_text: str, tests_ok: bool, 
 
         stdout, _ = process.communicate()
         total_time = int(time.time() - start_time)
+        try:
+            record_slot_request()
+        except Exception:
+            pass
 
         if process.returncode == 0:
             print(f"\n✔ Code Review от Gemini 3.8 Flash High завершен за {total_time} сек\n")
@@ -228,6 +232,10 @@ def review_code_with_gemini_fallback(goal: str, code_text: str, tests_ok: bool, 
             err_text = str(stdout).lower()
             if any(k in err_text for k in ["429", "quota", "exhausted", "limit", "resource"]):
                 print("\n↻ Лимит Gemini исчерпан. Ротация слота перед повторной попыткой...")
+                try:
+                    record_slot_rate_limit()
+                except Exception:
+                    pass
                 rotate_to_next_account()
                 time.sleep(1)
                 continue
