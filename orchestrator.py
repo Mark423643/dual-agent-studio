@@ -9,17 +9,17 @@ from reviewer import review_code
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
 
-def run_dual_agent_pipeline(user_goal: str, architect: str = "auto", qa_model: str = "gemini", reviewer: str = "claude") -> bool:
+def run_dual_agent_pipeline(user_goal: str, architect: str = "auto", qa_model: str = "gemini", reviewer: str = "auto") -> bool:
     """
     Главный сквозной 4-этапный конвейер:
-    1. Claude Sonnet 5.5 (Архитектор) проектирует plan.json (с fallback на Gemini)
-    2. Gemini 3.8 Flash High (Воркер) генерирует код с авто-ротацией аккаунтов
+    1. Kimi K3.1 Pro / Claude Sonnet (Архитектор) проектирует plan.json (с fallback на Gemini)
+    2. Gemini 3.8 Flash High (Воркер) генерирует код с авто-ротацией 3 PRO-аккаунтов
     3. Gemini 3.8 Flash High (Тестировщик / QA) проводит прогон тестов и анализ покрытия
-    4. Claude Opus 5.5 (Ревьюер) проводит аудит качества и финальную приёмку
+    4. Kimi K3.1 Pro / Claude Opus (Ревьюер) проводит аудит качества и финальную приёмку
     """
     print("[PHASE:START]")
     print("─" * 60)
-    print("⚡ Студия Мульти-Агентов: Sonnet 5.5 + Gemini 3.8 + Opus 5.5")
+    print("⚡ Студия Мульти-Агентов: Kimi / Claude + Gemini 3.8 Flash High")
     print(f"ℹ Цель проекта: {user_goal}")
     print(f"ℹ Архитектор: {architect} | Воркер: Gemini 3.8 | QA: {qa_model} | Ревьюер: {reviewer}")
     print("─" * 60)
@@ -63,9 +63,9 @@ def run_dual_agent_pipeline(user_goal: str, architect: str = "auto", qa_model: s
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Dual Agent Studio Pipeline Runner")
     parser.add_argument("goal", nargs="?", default="", help="Цель проекта")
-    parser.add_argument("--architect", default="auto", choices=["auto", "claude", "gemini"], help="Архитектор плана")
+    parser.add_argument("--architect", default="auto", choices=["auto", "kimi", "claude", "gemini"], help="Архитектор плана")
     parser.add_argument("--qa", default="gemini", choices=["gemini", "claude"], help="QA Тестировщик")
-    parser.add_argument("--reviewer", default="claude", choices=["claude", "gemini", "auto"], help="Ревьюер кода")
+    parser.add_argument("--reviewer", default="auto", choices=["auto", "kimi", "claude", "gemini"], help="Ревьюер кода")
     
     args = parser.parse_args()
     

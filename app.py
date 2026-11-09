@@ -392,10 +392,10 @@ class DualAgentApp(ctk.CTk):
         self.opt_architect = ctk.CTkOptionMenu(
             self.sidebar,
             values=[
-                "Авто (Sonnet 5.5 -> Gemini 3.8)",
+                "Авто (Kimi -> Sonnet -> Gemini)",
+                "Kimi K3.1 Pro (Kimi Code)",
                 "Claude Sonnet 5.5",
-                "Gemini 3.8 Flash High",
-                "Kimi Moonshot K1.5 (Скоро)"
+                "Gemini 3.8 Flash High"
             ],
             height=30,
             font=self.font_body,
@@ -407,7 +407,7 @@ class DualAgentApp(ctk.CTk):
             dropdown_hover_color="#222738",
             text_color=COLOR_TEXT_PRIMARY
         )
-        self.opt_architect.set("Авто (Sonnet 5.5 -> Gemini 3.8)")
+        self.opt_architect.set("Авто (Kimi -> Sonnet -> Gemini)")
         self.opt_architect.pack(fill="x", padx=18, pady=(0, 6))
 
         # Воркер
@@ -470,10 +470,10 @@ class DualAgentApp(ctk.CTk):
         self.opt_reviewer = ctk.CTkOptionMenu(
             self.sidebar,
             values=[
-                "Авто (Opus 5.5 -> Gemini 3.8)",
+                "Авто (Kimi -> Opus -> Gemini)",
+                "Kimi K3.1 Pro (Kimi Code)",
                 "Claude Opus 5.5",
-                "Gemini 3.8 Flash High",
-                "Kimi Moonshot K1.5 (Скоро)"
+                "Gemini 3.8 Flash High"
             ],
             height=30,
             font=self.font_body,
@@ -484,7 +484,7 @@ class DualAgentApp(ctk.CTk):
             dropdown_fg_color=COLOR_CARD_BG,
             text_color=COLOR_TEXT_PRIMARY
         )
-        self.opt_reviewer.set("Авто (Opus 5.5 -> Gemini 3.8)")
+        self.opt_reviewer.set("Авто (Kimi -> Opus -> Gemini)")
         self.opt_reviewer.pack(fill="x", padx=18, pady=(0, 8))
 
         sep2 = ctk.CTkFrame(self.sidebar, height=1, fg_color=COLOR_CARD_BORDER)
@@ -2263,7 +2263,9 @@ class DualAgentApp(ctk.CTk):
             return
 
         arch_sel = self.opt_architect.get()
-        if "Gemini" in arch_sel:
+        if "Kimi" in arch_sel and "Авто" not in arch_sel:
+            architect_arg = "kimi"
+        elif "Gemini" in arch_sel:
             architect_arg = "gemini"
         elif "Claude" in arch_sel and "Авто" not in arch_sel:
             architect_arg = "claude"
@@ -2274,7 +2276,9 @@ class DualAgentApp(ctk.CTk):
         qa_arg = "gemini" if "Gemini" in qa_sel else "claude"
 
         rev_sel = self.opt_reviewer.get()
-        if "Gemini" in rev_sel:
+        if "Kimi" in rev_sel and "Авто" not in rev_sel:
+            reviewer_arg = "kimi"
+        elif "Gemini" in rev_sel:
             reviewer_arg = "gemini"
         elif "Claude" in rev_sel and "Авто" not in rev_sel:
             reviewer_arg = "claude"

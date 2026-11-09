@@ -4,6 +4,7 @@ import sys
 import time
 import json
 import threading
+import shutil
 from account_manager import rotate_to_next_account, record_slot_request, record_slot_rate_limit
 
 if hasattr(sys.stdout, "reconfigure"):
@@ -41,8 +42,35 @@ def run_tests() -> tuple[bool, str]:
     output = (res.stdout + "\n" + res.stderr).strip()
     return res.returncode == 0, output
 
+def get_git_diff_summary() -> str:
+    """Возвращает краткий git diff для жесткой экономии токенов (90-95%)."""
+    try:
+        res = subprocess.run(
+            ["git", "diff", "HEAD~1"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+        )
+        diff = res.stdout.strip()
+        if diff:
+            return diff
+    except Exception:
+        pass
+    try:
+        res = subprocess.run(
+            ["git", "diff"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+        )
+        return res.stdout.strip()
+    except Exception:
+        return ""
+
 def collect_code() -> tuple[str, str]:
-    """Читает plan.json и склеивает весь созданный Python-код проекта в единый текст."""
+    """Читает plan.json и собирает код проекта в единый текст."""
     if not os.path.exists("plan.json"):
         return "", ""
     with open("plan.json", "r", encoding="utf-8") as f:
@@ -68,6 +96,102 @@ def save_review_report(content: str, verdict: str, reviewer_name: str):
     except Exception as e:
         print(f"✖ Не удалось сохранить review_report.txt: {e}")
 
+def review_code_with_kimi(allow_fallback: bool = False) -> bool:
+    """
+    Отправляет компактный аудит (diff или код + тесты) в Kimi K3.1 Pro (Kimi Code).
+    """
+    goal, code_text = collect_code()
+    tests_ok, test_logs = run_tests()
+    diff_text = get_git_diff_summary()
+
+    # Токен-эффективность: если есть git diff, отправляем его для экономии 90-95% токенов
+    if diff_text:
+        content_for_review = f"Изменения (git diff):\n{diff_text}"
+    else:
+        content_for_review = f"Код проекта:\n{code_text}"
+
+    print("\nℹ Kimi K3.1 Pro (Ревьюер) проводит аудит качества...")
+
+    prompt = (
+        "SECTION 1: THE UNBREAKABLE CORE DIRECTIVE.\n"
+        "SECTION 2: CORE PRINCIPLES OF OPERATION (KISS, DRY, UNWAVERING ACCURACY).\n"
+        "SECTION 3: PERSONA 'ABSOLUTE'. Extremely direct, concise, literal, zero pleasantries, no emojis.\n"
+        "SECTION 6: OUTPUT FORMATTING RULES. Отвечай всегда на русском языке.\n\n"
+        f"Ты Senior Principal Architect. Проведи строгое Code Review.\n"
+        f"Цель проекта: {goal}\n\n"
+        f"Статус тестов: {'УСПЕШНО' if tests_ok else 'ОШИБКА'}\n"
+        f"Логи тестов:\n{test_logs[:2000]}\n\n"
+        f"{content_for_review}\n\n"
+        "В первой строке ответа напиши СТРОГО один вердикт: 'ВЕРДИКТ: ПРИНЯТО' или 'ВЕРДИКТ: ОТКЛОНЕНО'.\n"
+        "Далее структурированно по пунктам (KISS/DRY) опиши плюсы, минусы и архитектурные рекомендации."
+    )
+
+    kimi_bin = shutil.which("kimi") or "kimi"
+    cmd = [
+        kimi_bin,
+        "-p",
+        prompt,
+        "--output-format",
+        "text"
+    ]
+
+    start_time = time.time()
+    startupinfo = subprocess.STARTUPINFO() if sys.platform == "win32" else None
+    if startupinfo:
+        startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        startupinfo.wShowWindow = 0
+
+    try:
+        process = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            stdin=subprocess.DEVNULL,
+            startupinfo=startupinfo,
+            creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+        )
+    except FileNotFoundError:
+        print("\n✖ Kimi Code CLI не найден в PATH. Установите: npm install -g @moonshot-ai/kimi-code")
+        if allow_fallback:
+            return review_code_with_claude(allow_fallback=True)
+        return False
+    except Exception as e:
+        print(f"\n✖ Ошибка запуска процесса Kimi Code CLI: {e}")
+        if allow_fallback:
+            return review_code_with_claude(allow_fallback=True)
+        return False
+
+    while process.poll() is None:
+        elapsed = int(time.time() - start_time)
+        print(f"\r  Kimi K3.1 Pro анализирует код... Прошло: {elapsed} сек", end="", flush=True)
+        time.sleep(1)
+
+    stdout, _ = process.communicate()
+    total_time = int(time.time() - start_time)
+
+    if process.returncode != 0:
+        err_text = str(stdout).lower()
+        if "auth_error" in err_text or "subscription" in err_text:
+            print("\n⚠ Подписка Kimi Code не активирована или требуется авторизация (kimi.com/code).")
+        else:
+            print(f"\n✖ Ошибка вызова Kimi Code (код: {process.returncode})")
+        print(stdout)
+
+        if allow_fallback:
+            print("↻ Переключаюсь на резервного Ревьюера (Claude / Gemini)...")
+            return review_code_with_claude(allow_fallback=True)
+        return False
+
+    print(f"\n✔ Code Review завершен Kimi K3.1 Pro за {total_time} сек\n")
+    print("── Отчёт Kimi K3.1 Pro ──")
+    print(stdout)
+
+    is_approved = "ВЕРДИКТ: ПРИНЯТО" in stdout
+    save_review_report(stdout, "ПРИНЯТО" if is_approved else "ОТКЛОНЕНО", "Kimi K3.1 Pro")
+    return is_approved
+
 def review_code_with_claude(allow_fallback: bool = False) -> bool:
     """
     Отправляет код и логи тестов в Claude Opus 5.5 для вынесения вердикта качества.
@@ -77,6 +201,9 @@ def review_code_with_claude(allow_fallback: bool = False) -> bool:
     print("\nℹ Claude Opus 5.5 (Ревьюер) проводит аудит качества...")
 
     prompt = (
+        "SECTION 1: THE UNBREAKABLE CORE DIRECTIVE.\n"
+        "SECTION 2: CORE PRINCIPLES OF OPERATION (KISS, DRY).\n"
+        "SECTION 3: PERSONA 'ABSOLUTE'. Direct, literal, zero filler. Отвечай всегда на русском языке.\n\n"
         f"Ты Senior Principal Architect. Проведи строгое Code Review работы Gemini.\n"
         f"Цель проекта: {goal}\n\n"
         f"Статус тестов: {'УСПЕШНО' if tests_ok else 'ОШИБКА'}\n"
@@ -102,6 +229,11 @@ def review_code_with_claude(allow_fallback: bool = False) -> bool:
     clean_env.pop("ANTHROPIC_BASE_URL", None)
 
     start_time = time.time()
+    startupinfo = subprocess.STARTUPINFO() if sys.platform == "win32" else None
+    if startupinfo:
+        startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        startupinfo.wShowWindow = 0
+
     try:
         process = subprocess.Popen(
             cmd,
@@ -111,6 +243,7 @@ def review_code_with_claude(allow_fallback: bool = False) -> bool:
             encoding="utf-8",
             stdin=subprocess.DEVNULL,
             env=clean_env,
+            startupinfo=startupinfo,
             creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
         )
     except Exception as e:
@@ -169,6 +302,9 @@ def review_code_with_gemini_fallback(goal: str, code_text: str, tests_ok: bool, 
     print(f"\nℹ Gemini 3.8 Flash High (Ревьюер) проводит аудит качества...")
 
     prompt = (
+        "SECTION 1: THE UNBREAKABLE CORE DIRECTIVE.\n"
+        "SECTION 2: CORE PRINCIPLES OF OPERATION (KISS, DRY).\n"
+        "SECTION 3: PERSONA 'ABSOLUTE'. Direct, literal, zero filler. Отвечай всегда на русском языке.\n\n"
         f"Ты Senior Principal Architect. Проведи строгое Code Review работы воркера.\n"
         f"Цель проекта: {goal}\n\n"
         f"Статус тестов: {'УСПЕШНО' if tests_ok else 'ОШИБКА'}\n"
@@ -246,18 +382,22 @@ def review_code_with_gemini_fallback(goal: str, code_text: str, tests_ok: bool, 
 
     return False
 
-def review_code(reviewer: str = "claude") -> bool:
+def review_code(reviewer: str = "auto") -> bool:
     mode = reviewer.lower().strip()
-    if mode in ["gemini", "gemini-flash", "gemini-3.8-flash-high"]:
+    if mode in ["kimi", "kimi-code", "kimi-k3", "kimi-k3.1-pro"]:
+        return review_code_with_kimi(allow_fallback=False)
+    elif mode in ["gemini", "gemini-flash", "gemini-3.8-flash-high"]:
         goal, code_text = collect_code()
         tests_ok, test_logs = run_tests()
         return review_code_with_gemini_fallback(goal, code_text, tests_ok, test_logs)
     elif mode in ["claude", "claude-opus"]:
         return review_code_with_claude(allow_fallback=False)
     else:  # auto
-        return review_code_with_claude(allow_fallback=True)
+        # Сначала пробуем Kimi, затем Claude, затем Gemini
+        ok = review_code_with_kimi(allow_fallback=True)
+        return ok
 
 if __name__ == "__main__":
-    rev_type = sys.argv[1] if len(sys.argv) > 1 else "claude"
+    rev_type = sys.argv[1] if len(sys.argv) > 1 else "auto"
     is_approved = review_code(reviewer=rev_type)
     sys.exit(0 if is_approved else 1)
