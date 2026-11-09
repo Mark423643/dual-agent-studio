@@ -96,6 +96,13 @@ def save_review_report(content: str, verdict: str, reviewer_name: str):
     except Exception as e:
         print(f"✖ Не удалось сохранить review_report.txt: {e}")
 
+def get_kimi_command() -> list[str]:
+    js_entry = os.path.expandvars(r"%APPDATA%\npm\node_modules\@moonshot-ai\kimi-code\dist\main.mjs")
+    if os.path.exists(js_entry):
+        return ["node", js_entry]
+    exe = shutil.which("kimi")
+    return [exe] if exe else ["kimi"]
+
 def review_code_with_kimi(allow_fallback: bool = False) -> bool:
     """
     Отправляет компактный аудит (diff или код + тесты) в Kimi K3.1 Pro (Kimi Code).
@@ -126,9 +133,7 @@ def review_code_with_kimi(allow_fallback: bool = False) -> bool:
         "Далее структурированно по пунктам (KISS/DRY) опиши плюсы, минусы и архитектурные рекомендации."
     )
 
-    kimi_bin = shutil.which("kimi") or "kimi"
-    cmd = [
-        kimi_bin,
+    cmd = get_kimi_command() + [
         "-p",
         prompt,
         "--output-format",
@@ -141,6 +146,9 @@ def review_code_with_kimi(allow_fallback: bool = False) -> bool:
         startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
         startupinfo.wShowWindow = 0
 
+    kimi_env = os.environ.copy()
+    kimi_env["KIMI_CODE_TRUST_WORKSPACE"] = "1"
+
     try:
         process = subprocess.Popen(
             cmd,
@@ -149,6 +157,7 @@ def review_code_with_kimi(allow_fallback: bool = False) -> bool:
             text=True,
             encoding="utf-8",
             stdin=subprocess.DEVNULL,
+            env=kimi_env,
             startupinfo=startupinfo,
             creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
         )
@@ -163,12 +172,21 @@ def review_code_with_kimi(allow_fallback: bool = False) -> bool:
             return review_code_with_claude(allow_fallback=True)
         return False
 
-    while process.poll() is None:
+    stdout_buffer = []
+    def read_output():
+        out, _ = process.communicate()
+        stdout_buffer.append(out)
+
+    reader_thread = threading.Thread(target=read_output)
+    reader_thread.start()
+
+    while reader_thread.is_alive():
         elapsed = int(time.time() - start_time)
         print(f"\r  Kimi K3.1 Pro анализирует код... Прошло: {elapsed} сек", end="", flush=True)
         time.sleep(1)
 
-    stdout, _ = process.communicate()
+    reader_thread.join()
+    stdout = stdout_buffer[0] if stdout_buffer else ""
     total_time = int(time.time() - start_time)
 
     if process.returncode != 0:

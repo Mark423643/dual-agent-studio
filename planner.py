@@ -4,6 +4,7 @@ import sys
 import os
 import time
 import shutil
+import threading
 from account_manager import rotate_to_next_account
 
 if hasattr(sys.stdout, "reconfigure"):
@@ -29,6 +30,13 @@ def parse_json_from_output(raw: str) -> dict | None:
                 pass
     return None
 
+def get_kimi_command() -> list[str]:
+    js_entry = os.path.expandvars(r"%APPDATA%\npm\node_modules\@moonshot-ai\kimi-code\dist\main.mjs")
+    if os.path.exists(js_entry):
+        return ["node", js_entry]
+    exe = shutil.which("kimi")
+    return [exe] if exe else ["kimi"]
+
 def generate_plan_with_kimi(user_goal: str, allow_fallback: bool = False) -> dict | None:
     print(f"\n[Архитектор] Kimi K3.1 Pro (Kimi Code) проектирует архитектуру задачи: '{user_goal}'...")
 
@@ -48,9 +56,7 @@ def generate_plan_with_kimi(user_goal: str, allow_fallback: bool = False) -> dic
         f"}}"
     )
 
-    kimi_bin = shutil.which("kimi") or "kimi"
-    cmd = [
-        kimi_bin,
+    cmd = get_kimi_command() + [
         "-p",
         prompt,
         "--output-format",
@@ -63,6 +69,9 @@ def generate_plan_with_kimi(user_goal: str, allow_fallback: bool = False) -> dic
         startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
         startupinfo.wShowWindow = 0
 
+    kimi_env = os.environ.copy()
+    kimi_env["KIMI_CODE_TRUST_WORKSPACE"] = "1"
+
     try:
         process = subprocess.Popen(
             cmd,
@@ -71,6 +80,7 @@ def generate_plan_with_kimi(user_goal: str, allow_fallback: bool = False) -> dic
             text=True,
             encoding="utf-8",
             stdin=subprocess.DEVNULL,
+            env=kimi_env,
             startupinfo=startupinfo,
             creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
         )
@@ -85,12 +95,21 @@ def generate_plan_with_kimi(user_goal: str, allow_fallback: bool = False) -> dic
             return None
         sys.exit(1)
 
-    while process.poll() is None:
+    stdout_buffer = []
+    def read_output():
+        out, _ = process.communicate()
+        stdout_buffer.append(out)
+
+    reader_thread = threading.Thread(target=read_output)
+    reader_thread.start()
+
+    while reader_thread.is_alive():
         elapsed = int(time.time() - start_time)
         print(f"\r[Архитектор] Kimi K3.1 Pro планирует архитектуру... Прошло: {elapsed} сек", end="", flush=True)
         time.sleep(1)
 
-    stdout, _ = process.communicate()
+    reader_thread.join()
+    stdout = stdout_buffer[0] if stdout_buffer else ""
     total_time = int(time.time() - start_time)
 
     if process.returncode != 0:

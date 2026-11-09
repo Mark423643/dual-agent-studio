@@ -4,6 +4,7 @@ import os
 import time
 import json
 import shutil
+import threading
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
@@ -85,6 +86,13 @@ def build_compact_audit_prompt() -> str:
     )
     return prompt
 
+def get_kimi_command() -> list[str]:
+    js_entry = os.path.expandvars(r"%APPDATA%\npm\node_modules\@moonshot-ai\kimi-code\dist\main.mjs")
+    if os.path.exists(js_entry):
+        return ["node", js_entry]
+    exe = shutil.which("kimi")
+    return [exe] if exe else ["kimi"]
+
 def run_kimi_audit():
     print("=" * 65)
     print("  Аудит проекта Dual Agent Studio Pro через Kimi Code CLI")
@@ -92,10 +100,12 @@ def run_kimi_audit():
     print("=" * 65)
 
     prompt = build_compact_audit_prompt()
-    kimi_bin = shutil.which("kimi") or "kimi"
-    cmd = [kimi_bin, "-p", prompt, "--output-format", "text"]
+    cmd = get_kimi_command() + ["-p", prompt, "--output-format", "text"]
 
     start_time = time.time()
+    env = os.environ.copy()
+    env["KIMI_CODE_TRUST_WORKSPACE"] = "1"
+
     try:
         process = subprocess.Popen(
             cmd,
@@ -104,6 +114,7 @@ def run_kimi_audit():
             text=True,
             encoding="utf-8",
             stdin=subprocess.DEVNULL,
+            env=env,
             creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
         )
     except FileNotFoundError:
@@ -113,12 +124,21 @@ def run_kimi_audit():
         print(f"\n[Ошибка] Сбой запуска Kimi CLI: {e}")
         return False
 
-    while process.poll() is None:
+    stdout_buffer = []
+    def read_output():
+        out, _ = process.communicate()
+        stdout_buffer.append(out)
+
+    reader_thread = threading.Thread(target=read_output)
+    reader_thread.start()
+
+    while reader_thread.is_alive():
         elapsed = int(time.time() - start_time)
         print(f"\r  Kimi анализирует проект... Прошло: {elapsed} сек", end="", flush=True)
         time.sleep(1)
 
-    stdout, _ = process.communicate()
+    reader_thread.join()
+    stdout = stdout_buffer[0] if stdout_buffer else ""
     total_time = int(time.time() - start_time)
 
     print(f"\n\nВремя выполнения: {total_time} сек (код возврата: {process.returncode})")
