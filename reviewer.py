@@ -371,6 +371,36 @@ def save_review_report(content: str, verdict: str, reviewer_name: str):
     except Exception as e:
         print(f"✖ Не удалось сохранить review_report.txt: {e}")
 
+def _clean_review_output(raw: str) -> str:
+    """Очищает вывод от служебных сообщений Node.js, предупреждений TLS и внутренних англоязычных мыслей CLI."""
+    if not raw:
+        return ""
+    lines = raw.splitlines()
+
+    # 1. Если в выводе есть явная строка вердикта, отсекаем весь предшествующий сырой англоязычный CoT/scratchpad.
+    verdict_idx = -1
+    for idx, line in enumerate(lines):
+        clean = line.strip()
+        if re.match(r"^[\s•\*\#\-]*ВЕРДИКТ:\s*(ПРИНЯТО|ОТКЛОНЕНО)", clean):
+            verdict_idx = idx
+            break
+
+    target_lines = lines[verdict_idx:] if verdict_idx != -1 else lines
+
+    filtered_lines: list[str] = []
+    for line in target_lines:
+        clean = line.strip()
+        if clean.startswith("(node:") or "NODE_TLS_REJECT_UNAUTHORIZED" in clean:
+            continue
+        if clean.startswith("kimi version") or clean.startswith("To resume this session:"):
+            continue
+        if clean.startswith("(Use `kimi.EXE --trace-warnings") or clean.startswith("(Use `node --trace-warnings"):
+            continue
+        filtered_lines.append(line)
+
+    result = "\n".join(filtered_lines).strip()
+    return result or raw.strip()
+
 def get_kimi_command() -> list[str]:
     kimi_bin = shutil.which("kimi")
     if not kimi_bin:
@@ -451,6 +481,8 @@ def _build_reviewer_prompt(goal: str, content_for_review: str, tests_ok: bool, t
         "5. Безопасность и ресурсы: детерминированное закрытие ресурсов (with open(...), сокеты, процессы), отсутствие утечек памяти?\n"
         "6. Архитектурная чистота: соблюдение KISS, DRY, модульность, отсутствие лишних зависимостей и оверинжиниринга.\n\n"
         "ПРАВИЛА ВЕРДИКТА:\n"
+        "КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНО выводить внутренние англоязычные мысли (Chain of Thought), отладочные комментарии или сырые выводы терминала.\n"
+        "Отвечай СТРОГО готовым отчетом на русском языке, начиная прямо со строки вердикта:\n"
         "- Если тесты провалены, если найдены баги, утечки ресурсов, фиктивные тесты или заглушки:\n"
         "  В ПЕРВОЙ СТРОКЕ напиши СТРОГО: 'ВЕРДИКТ: ОТКЛОНЕНО'\n"
         "  Далее укажи критические дефекты со ссылками на файлы/строки и конкретные указания по исправлению.\n"
@@ -493,6 +525,9 @@ def review_code_with_kimi(allow_fallback: bool = False) -> bool:
 
     kimi_env = os.environ.copy()
     kimi_env["KIMI_CODE_TRUST_WORKSPACE"] = "1"
+    kimi_env["NODE_NO_WARNINGS"] = "1"
+    kimi_env["PYTHONIOENCODING"] = "utf-8"
+    kimi_env["PYTHONUTF8"] = "1"
 
     try:
         process = subprocess.Popen(
@@ -569,11 +604,12 @@ def review_code_with_kimi(allow_fallback: bool = False) -> bool:
         return False
 
     print(f"\n✔ Code Review завершен Kimi K3.1 Pro за {total_time} сек\n")
+    cleaned_output = _clean_review_output(stdout)
     print("── Отчёт Kimi K3.1 Pro ──")
-    print(stdout)
+    print(cleaned_output)
 
     is_approved = extract_review_verdict(stdout)
-    save_review_report(stdout, "ПРИНЯТО" if is_approved else "ОТКЛОНЕНО", "Kimi K3.1 Pro")
+    save_review_report(cleaned_output, "ПРИНЯТО" if is_approved else "ОТКЛОНЕНО", "Kimi K3.1 Pro")
     return is_approved
 
 def review_code_with_claude(allow_fallback: bool = False) -> bool:
@@ -677,11 +713,12 @@ def review_code_with_claude(allow_fallback: bool = False) -> bool:
     total_time = int(time.time() - start_time)
     print(f"\n✔ Code Review завершен Claude Opus 5.5 за {total_time} сек\n")
 
+    cleaned_output = _clean_review_output(stdout)
     print("── Отчёт Claude Opus 5.5 ──")
-    print(stdout)
+    print(cleaned_output)
 
     is_approved = extract_review_verdict(stdout)
-    save_review_report(stdout, "ПРИНЯТО" if is_approved else "ОТКЛОНЕНО", "Claude Opus 5.5")
+    save_review_report(cleaned_output, "ПРИНЯТО" if is_approved else "ОТКЛОНЕНО", "Claude Opus 5.5")
     return is_approved
 
 def review_code_with_gemini_fallback(goal: str, code_text: str, tests_ok: bool, test_logs: str, model: str = "gemini-3.8-flash-high") -> bool:
@@ -758,10 +795,11 @@ def review_code_with_gemini_fallback(goal: str, code_text: str, tests_ok: bool, 
 
         if process.returncode == 0:
             print(f"\n✔ Code Review от Gemini 3.8 Flash High завершен за {total_time} сек\n")
+            cleaned_output = _clean_review_output(stdout)
             print("── Отчёт Gemini 3.8 Flash High ──")
-            print(stdout)
+            print(cleaned_output)
             is_approved = extract_review_verdict(stdout)
-            save_review_report(stdout, "ПРИНЯТО" if is_approved else "ОТКЛОНЕНО", "Gemini 3.8 Flash High")
+            save_review_report(cleaned_output, "ПРИНЯТО" if is_approved else "ОТКЛОНЕНО", "Gemini 3.8 Flash High")
             return is_approved
         else:
             err_text = str(stdout).lower()

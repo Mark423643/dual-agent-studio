@@ -229,6 +229,9 @@ def generate_plan_with_kimi(user_goal: str, allow_fallback: bool = False) -> dic
 
     kimi_env = os.environ.copy()
     kimi_env["KIMI_CODE_TRUST_WORKSPACE"] = "1"
+    kimi_env["NODE_NO_WARNINGS"] = "1"
+    kimi_env["PYTHONIOENCODING"] = "utf-8"
+    kimi_env["PYTHONUTF8"] = "1"
 
     try:
         process = subprocess.Popen(

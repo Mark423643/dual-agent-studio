@@ -151,6 +151,9 @@ def _get_worker_cmd_and_env(
     backend: str, prompt: str, model: str = "gemini-3.8-flash-high"
 ) -> tuple[list[str], dict[str, str], str]:
     env = os.environ.copy()
+    env["NODE_NO_WARNINGS"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
+    env["PYTHONUTF8"] = "1"
     if backend == "kimi":
         # В kimi-code флаг -p/--prompt сам переводит сессию в non-interactive режим "auto";
         # одновременная передача --auto или --yolo вызывает OptionConflictError.
