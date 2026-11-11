@@ -74,7 +74,7 @@ def _wait_with_progress(
     task_id: Any,
     worker_label: str = "Воркер",
     target_file: str = "",
-    timeout_seconds: int = 240,
+    timeout_seconds: int = 0,
 ) -> str:
     """Непрерывно считывает вывод CLI, предотвращая зависание при переполнении pipe или потере процесса."""
     output: list[str] = []
@@ -115,8 +115,8 @@ def _wait_with_progress(
                         _kill_process_tree(process.pid)
                         break
 
-        # Защита 2: превышение жесткого таймаута (4 минуты)
-        if elapsed >= timeout_seconds:
+        # Защита 2: проверка таймаута (только если timeout_seconds > 0)
+        if timeout_seconds > 0 and elapsed >= timeout_seconds:
             print(
                 f"\n⚠ Превышен таймаут выполнения задачи ({timeout_seconds} сек). "
                 f"Принудительное завершение зависшего воркера...",
@@ -188,7 +188,7 @@ def _get_worker_cmd_and_env(
             model,
             "--dangerously-skip-permissions",
             "--print-timeout",
-            "3m",
+            "0",
             "--disable-slash-commands",
         ]
         label = "Воркер Gemini 3.8 Flash High"
