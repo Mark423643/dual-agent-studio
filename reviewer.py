@@ -1,4 +1,5 @@
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -6,94 +7,54 @@ import json
 import re
 import threading
 import shutil
-from account_manager import rotate_to_next_account, record_slot_request, record_slot_rate_limit
+from model_registry import (
+    AGY_REVIEWER_MODELS,
+    DEFAULT_REVIEWER_MODEL,
+    is_pro_pool_model as _is_pro_pool_model,
+    next_pro_pool_model as _next_pro_pool_model,
+)
+from account_manager import (
+    get_active_slot,
+    record_slot_auth_error,
+    record_slot_rate_limit,
+    record_slot_request,
+    rotate_to_next_account,
+    switch_to_pro_slot,
+)
+from cli_utils import (
+    extract_stream_json_text,
+    format_cli_error_preview,
+    is_auth_required_error,
+    is_capacity_unavailable_error,
+    is_eligibility_error,
+    is_rate_limit_error,
+    set_fatal_pipeline_error,
+    wait_process_with_activity,
+)
+import qa_tester
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 
 def _get_python_interpreter() -> str:
-    """Возвращает корректный Python-интерпретатор с поддержкой .venv и защиты от frozen exe."""
-    local_venv = os.path.join(os.getcwd(), ".venv", "Scripts", "python.exe")
-    if os.path.isfile(local_venv):
-        return local_venv
-    script_dir = os.path.dirname(os.path.abspath(__file__))
-    app_venv = os.path.join(script_dir, ".venv", "Scripts", "python.exe")
-    if os.path.isfile(app_venv):
-        return app_venv
-    if getattr(sys, "frozen", False) or "dualagentstudio" in sys.executable.lower():
-        real_py = shutil.which("python") or shutil.which("python3")
-        if real_py and "dualagentstudio" not in real_py.lower():
-            return real_py
-        default_py = r"C:\Users\user\AppData\Local\Programs\Python\Python312\python.exe"
-        if os.path.isfile(default_py):
-            return default_py
-    return sys.executable
+    """Делегирует выбор интерпретатора в qa_tester во избежание дублирования."""
+    return qa_tester._get_python_interpreter()
+
 
 def detect_test_directory() -> str:
-    """Определяет директорию с тестами из plan.json или проверяет стандартные пути."""
-    if os.path.exists("plan.json"):
-        try:
-            with open("plan.json", "r", encoding="utf-8") as f:
-                plan = json.load(f)
-            for task in plan.get("tasks", []):
-                target = task.get("target_file", "")
-                if "test" in os.path.basename(target).lower():
-                    dirname = os.path.dirname(target)
-                    if dirname and os.path.isdir(dirname):
-                        return dirname
-        except Exception:
-            pass
-    if os.path.isdir("calculator"):
-        return "calculator"
-    return "."
+    """Делегирует определение каталога тестов в qa_tester."""
+    return qa_tester.detect_test_directory()
+
 
 def get_planned_test_files() -> list[str]:
-    """Возвращает список тестовых файлов, явно указанных в текущем plan.json."""
-    if os.path.exists("plan.json"):
-        try:
-            with open("plan.json", "r", encoding="utf-8") as plan_file:
-                plan = json.load(plan_file)
-            planned: list[str] = []
-            for task in plan.get("tasks", []):
-                target = task.get("target_file", "")
-                if "test" in os.path.basename(target).lower() and os.path.isfile(target):
-                    planned.append(target)
-            return planned
-        except Exception:
-            pass
-    return []
+    """Делегирует чтение тестовых файлов плана в qa_tester."""
+    return qa_tester.get_planned_test_files()
+
 
 def run_tests() -> tuple[bool, str]:
-    """Запускает unittest в фоне и возвращает кортеж: (прошли ли тесты, логи вывода)."""
-    planned_tests = get_planned_test_files()
-    test_dir = detect_test_directory()
-    py_bin = _get_python_interpreter()
-    if planned_tests:
-        print(f"ℹ Запуск автоматических тестов проекта (файлы: {', '.join(planned_tests)}) ({py_bin})...")
-        cmd = [py_bin, "-m", "unittest", "-v"] + planned_tests
-    else:
-        print(f"ℹ Запуск автоматических тестов проекта (папка: '{test_dir}') ({py_bin})...")
-        cmd = [py_bin, "-m", "unittest", "discover", "-v", "-s", test_dir]
-    try:
-        env = os.environ.copy()
-        env["PYTHONIOENCODING"] = "utf-8"
-        env["PYTHONUTF8"] = "1"
-        res = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            stdin=subprocess.DEVNULL,
-            timeout=300,
-            creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
-            env=env
-        )
-        output = ((res.stdout or "") + "\n" + (res.stderr or "")).strip()
-        return res.returncode == 0, output
-    except Exception as exc:
-        return False, f"Ошибка запуска тестов: {exc}"
+    """Запускает unittest через qa_tester с проверкой ненулевого числа тестов."""
+    return qa_tester.run_tests()
 
 def get_git_diff_stat() -> str:
     """Возвращает компактную статистику измененных файлов (git diff --stat)."""
@@ -372,29 +333,26 @@ def save_review_report(content: str, verdict: str, reviewer_name: str):
         print(f"✖ Не удалось сохранить review_report.txt: {e}")
 
 def _clean_review_output(raw: str) -> str:
-    """Очищает вывод от служебных сообщений Node.js, предупреждений TLS и внутренних англоязычных мыслей CLI."""
+    """Очищает вывод от служебных сообщений Node.js, предупреждений TLS и артефактов кодировки, сохраняя полный отчёт."""
     if not raw:
         return ""
     lines = raw.splitlines()
 
-    # 1. Если в выводе есть явная строка вердикта, отсекаем весь предшествующий сырой англоязычный CoT/scratchpad.
-    verdict_idx = -1
-    for idx, line in enumerate(lines):
-        clean = line.strip()
-        if re.match(r"^[\s•\*\#\-]*ВЕРДИКТ:\s*(ПРИНЯТО|ОТКЛОНЕНО)", clean):
-            verdict_idx = idx
-            break
-
-    target_lines = lines[verdict_idx:] if verdict_idx != -1 else lines
-
     filtered_lines: list[str] = []
-    for line in target_lines:
+    for line in lines:
         clean = line.strip()
         if clean.startswith("(node:") or "NODE_TLS_REJECT_UNAUTHORIZED" in clean:
             continue
         if clean.startswith("kimi version") or clean.startswith("To resume this session:"):
             continue
         if clean.startswith("(Use `kimi.EXE --trace-warnings") or clean.startswith("(Use `node --trace-warnings"):
+            continue
+        if "• I need act in Russian" in clean or clean.startswith("I need act in Russian"):
+            continue
+        if "Multi-step todo" in clean or "parallel Bash" in clean:
+            continue
+        # Отсекаем строки, поврежденные неверной кодировкой терминала
+        if "\ufffd" in clean and clean.count("\ufffd") > 2:
             continue
         filtered_lines.append(line)
 
@@ -450,9 +408,40 @@ def _format_test_logs_summary(test_logs: str, max_chars: int = 2500) -> str:
         return test_logs[:1000] + "\n... [логи сокращены] ...\n" + test_logs[-1200:]
     return test_logs
 
+def _collect_project_file_list() -> list[str]:
+    """Возвращает реальный список ключевых файлов текущего проекта из plan.json или диска."""
+    files: list[str] = []
+    if os.path.exists("plan.json"):
+        try:
+            with open("plan.json", "r", encoding="utf-8") as f:
+                plan = json.load(f)
+            for task in plan.get("tasks", []):
+                target = str(task.get("target_file", "")).strip()
+                if target and target not in files:
+                    files.append(target)
+        except Exception:
+            pass
+    if not files:
+        for root, _, filenames in os.walk("."):
+            if any(skip in root for skip in [".git", ".venv", "__pycache__", "build", "dist"]):
+                continue
+            for fn in sorted(filenames):
+                if fn.endswith(".py"):
+                    rel = os.path.normpath(os.path.join(root, fn)).replace("\\", "/")
+                    if rel.startswith("./"):
+                        rel = rel[2:]
+                    if rel not in files:
+                        files.append(rel)
+    return files[:20]
+
+
 def _build_reviewer_prompt(goal: str, content_for_review: str, tests_ok: bool, test_logs: str) -> str:
     mem_ctx = _load_project_memory()
+    if len(mem_ctx) > 2500:
+        mem_ctx = mem_ctx[:2400] + "\n... [память проекта сокращена] ...\n\n"
     formatted_logs = _format_test_logs_summary(test_logs, max_chars=2200)
+    project_files = _collect_project_file_list()
+    files_block = "\n".join(f"- {fp}" for fp in project_files) if project_files else "- (файлы определяются по текущему диффу)"
 
     prompt = (
         "SECTION 1: THE UNBREAKABLE CORE DIRECTIVE.\n"
@@ -463,12 +452,8 @@ def _build_reviewer_prompt(goal: str, content_for_review: str, tests_ok: bool, t
         "Ты Senior Principal Architect & Code Reviewer. Твоя задача: провести бескомпромиссный аудит качества кода.\n"
         f"Цель проекта: {goal}\n\n"
         "ЛОКАЦИЯ И ФАЙЛЫ ПРОЕКТА:\n"
-        "Ты находишься прямо в рабочей директории проекта. Все файлы исходного кода и тестов сохранены на диске:\n"
-        "- models.py\n"
-        "- strategy.py\n"
-        "- report.py\n"
-        "- tests/test_models.py\n"
-        "- tests/test_strategy.py\n"
+        "Ты находишься прямо в рабочей директории проекта. Файлы исходного кода и тестов проекта:\n"
+        f"{files_block}\n"
         "При необходимости ты можешь прочитать любой файл целиком через инструмент чтения.\n\n"
         f"Статус выполнения тестов: {'УСПЕШНО' if tests_ok else 'ОШИБКА'}\n"
         f"Результаты тестов:\n{formatted_logs}\n\n"
@@ -482,13 +467,17 @@ def _build_reviewer_prompt(goal: str, content_for_review: str, tests_ok: bool, t
         "6. Архитектурная чистота: соблюдение KISS, DRY, модульность, отсутствие лишних зависимостей и оверинжиниринга.\n\n"
         "ПРАВИЛА ВЕРДИКТА:\n"
         "КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНО выводить внутренние англоязычные мысли (Chain of Thought), отладочные комментарии или сырые выводы терминала.\n"
-        "Отвечай СТРОГО готовым отчетом на русском языке, начиная прямо со строки вердикта:\n"
+        "Отвечай СТРОГО готовым развёрнутым отчётом на русском языке, начиная прямо со строки вердикта:\n"
         "- Если тесты провалены, если найдены баги, утечки ресурсов, фиктивные тесты или заглушки:\n"
         "  В ПЕРВОЙ СТРОКЕ напиши СТРОГО: 'ВЕРДИКТ: ОТКЛОНЕНО'\n"
-        "  Далее укажи критические дефекты со ссылками на файлы/строки и конкретные указания по исправлению.\n"
+        "  Далее приведи подробный отчёт: список проверенных файлов, критические дефекты со ссылками на файлы/строки и конкретные указания по исправлению.\n"
         "- Если код полностью закончен, надёжен, покрыт честными тестами, не имеет заглушек и утечек:\n"
         "  В ПЕРВОЙ СТРОКЕ напиши СТРОГО: 'ВЕРДИКТ: ПРИНЯТО'\n"
-        "  Далее кратко и аргументированно подтверди соответствие каждому пункту чек-листа."
+        "  Далее ОБЯЗАТЕЛЬНО приведи полный структурированный отчёт аудита:\n"
+        "  1) Проверенные файлы и ключевые изменения.\n"
+        "  2) Разбор по каждому из 6 пунктов чек-листа (функциональность, качество тестов и edge-cases, отсутствие заглушек, типизация и обработка ошибок, управление ресурсами, архитектура).\n"
+        "  3) Итог по тестам (количество пройденных тестов, отсутствие заглушек).\n"
+        "ЗАПРЕЩЕНО ограничиваться одной строкой 'ВЕРДИКТ: ПРИНЯТО' без подробного отчёта!"
     )
 
     # Защита от лимита командной строки Windows CreateProcessW (32767 символов).
@@ -559,41 +548,17 @@ def review_code_with_kimi(allow_fallback: bool = False) -> bool:
             return review_code_with_claude(allow_fallback=True)
         return False
 
-    stdout_buffer = []
-    def read_output():
-        out, _ = process.communicate()
-        stdout_buffer.append(out)
-
-    reader_thread = threading.Thread(target=read_output)
-    reader_thread.start()
-    while reader_thread.is_alive():
-        elapsed = int(time.time() - start_time)
-        print(f"[PROGRESS] Kimi K3.1 Pro анализирует код... ({elapsed} сек)", flush=True)
-        if elapsed >= 300:
-            print("\n⚠ Превышен таймаут аудита Kimi Code (300 сек). Завершаем процесс...", flush=True)
-            try:
-                if sys.platform == "win32":
-                    subprocess.run(
-                        ["taskkill", "/PID", str(process.pid), "/T", "/F"],
-                        stdin=subprocess.DEVNULL,
-                        capture_output=True,
-                        timeout=5,
-                        creationflags=subprocess.CREATE_NO_WINDOW,
-                    )
-                else:
-                    process.terminate()
-            except Exception:
-                pass
-            break
-        time.sleep(1)
-    reader_thread.join()
-    stdout = (stdout_buffer[0] if stdout_buffer else "") or ""
+    stdout = _wait_reviewer_process(
+        process,
+        "Kimi K3.1 Pro анализирует код",
+        inactivity_timeout_seconds=300,
+    )
     total_time = int(time.time() - start_time)
 
-    if process.returncode != 0:
+    if process.returncode != 0 or "ревьюер завис" in str(stdout).lower():
         err_text = str(stdout).lower()
-        if "auth_error" in err_text or "subscription" in err_text:
-            print("\n⚠ Подписка Kimi Code не активирована или требуется авторизация (kimi.com/code).")
+        if "auth_error" in err_text or "subscription" in err_text or "usage limit" in err_text or "5-hour" in err_text:
+            print("\n⚠ Исчерпан 5-часовой лимит или отсутствует подписка Kimi Code (kimi.com/code).")
         else:
             print(f"\n✖ Ошибка вызова Kimi Code (код: {process.returncode})")
         print(stdout)
@@ -663,37 +628,13 @@ def review_code_with_claude(allow_fallback: bool = False) -> bool:
             return review_code_with_gemini_fallback(goal, "", tests_ok, test_logs)
         return False
 
-    stdout_buffer = []
-    def read_output():
-        out, _ = process.communicate()
-        stdout_buffer.append(out)
-        
-    thread = threading.Thread(target=read_output)
-    thread.start()
-    while thread.is_alive():
-        elapsed = int(time.time() - start_time)
-        print(f"[PROGRESS] Claude Opus 5.5 анализирует код... ({elapsed} сек)", flush=True)
-        if elapsed >= 300:
-            print("\n⚠ Превышен таймаут аудита Claude Opus (300 сек). Завершаем процесс...", flush=True)
-            try:
-                if sys.platform == "win32":
-                    subprocess.run(
-                        ["taskkill", "/PID", str(process.pid), "/T", "/F"],
-                        stdin=subprocess.DEVNULL,
-                        capture_output=True,
-                        timeout=5,
-                        creationflags=subprocess.CREATE_NO_WINDOW,
-                    )
-                else:
-                    process.terminate()
-            except Exception:
-                pass
-            break
-        time.sleep(1)
-    thread.join()
-    stdout = (stdout_buffer[0] if stdout_buffer else "") or ""
+    stdout = _wait_reviewer_process(
+        process,
+        "Claude Opus 5.5 анализирует код",
+        inactivity_timeout_seconds=300,
+    )
 
-    if process.returncode != 0:
+    if process.returncode != 0 or "ревьюер завис" in str(stdout).lower():
         err_text = str(stdout).lower()
         if any(k in err_text for k in ["limit", "quota", "429", "resets", "exceeded"]):
             if any(w in err_text for w in ["week", "weekly"]):
@@ -721,33 +662,82 @@ def review_code_with_claude(allow_fallback: bool = False) -> bool:
     save_review_report(cleaned_output, "ПРИНЯТО" if is_approved else "ОТКЛОНЕНО", "Claude Opus 5.5")
     return is_approved
 
-def review_code_with_gemini_fallback(goal: str, code_text: str, tests_ok: bool, test_logs: str, model: str = "gemini-3.8-flash-high") -> bool:
+def _extract_reviewer_stream_text(raw: str) -> str:
+    """Извлекает итоговый текст ревью из потока stream-json CLI либо возвращает исходный текст."""
+    return extract_stream_json_text(raw)
+
+
+def _kill_reviewer_process_tree(pid: int) -> None:
+    """Завершает дерево процессов ревьюера через subprocess.run."""
+    try:
+        if sys.platform == "win32":
+            subprocess.run(
+                ["taskkill", "/PID", str(pid), "/T", "/F"],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                timeout=5,
+                creationflags=subprocess.CREATE_NO_WINDOW,
+            )
+        else:
+            os.kill(pid, signal.SIGKILL)
+    except Exception:
+        pass
+
+
+def _wait_reviewer_process(
+    process: subprocess.Popen[str],
+    progress_label: str,
+    inactivity_timeout_seconds: int = 300,
+) -> str:
+    """Потоково считывает stdout ревьюера и прерывает только при реальном зависании."""
+    return wait_process_with_activity(
+        process,
+        progress_label=progress_label,
+        inactivity_timeout_seconds=inactivity_timeout_seconds,
+        poll_interval_print=1.5,
+        hang_marker="ревьюер завис",
+        kill_fn=_kill_reviewer_process_tree,
+    )
+
+
+def review_code_with_gemini_fallback(goal: str, code_text: str, tests_ok: bool, test_logs: str, model: str = DEFAULT_REVIEWER_MODEL) -> bool:
     """
-    Ревьюер Gemini 3.8 Flash High со строгими критериями приёмки кода.
+    Ревьюер Google Antigravity со строгими критериями приёмки кода.
     """
-    print(f"\nℹ Gemini 3.8 Flash High (Ревьюер) проводит аудит качества...")
+    if _is_pro_pool_model(model):
+        try:
+            switch_to_pro_slot()
+        except Exception:
+            pass
+    print(f"\nℹ {model} (Ревьюер) проводит аудит качества...")
 
     content_for_review = prepare_review_payload(goal, max_chars=14000)
     prompt = _build_reviewer_prompt(goal, content_for_review, tests_ok, test_logs)
 
-    cmd = [
-        "agy",
-        "-p",
-        prompt,
-        "--model",
-        model,
-        "--dangerously-skip-permissions",
-        "--print-timeout",
-        "0",
-        "--disable-slash-commands",
-    ]
-
     for attempt in range(3):
+        cmd = [
+            "agy",
+            "-p",
+            prompt,
+            "--model",
+            model,
+            "--dangerously-skip-permissions",
+            "--print-timeout",
+            "0",
+            "--disable-slash-commands",
+            "--output-format",
+            "stream-json",
+        ]
         start_time = time.time()
         startupinfo = subprocess.STARTUPINFO() if sys.platform == "win32" else None
         if startupinfo:
             startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
             startupinfo.wShowWindow = 0
+
+        agy_env = os.environ.copy()
+        agy_env["NODE_NO_WARNINGS"] = "1"
+        agy_env["PYTHONIOENCODING"] = "utf-8"
+        agy_env["PYTHONUTF8"] = "1"
 
         try:
             process = subprocess.Popen(
@@ -758,6 +748,7 @@ def review_code_with_gemini_fallback(goal: str, code_text: str, tests_ok: bool, 
                 text=True,
                 encoding="utf-8",
                 errors="replace",
+                env=agy_env,
                 startupinfo=startupinfo,
                 creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
             )
@@ -765,56 +756,105 @@ def review_code_with_gemini_fallback(goal: str, code_text: str, tests_ok: bool, 
             print(f"\n✖ Ошибка запуска agy CLI для ревью: {e}")
             return False
 
-        while process.poll() is None:
-            elapsed = int(time.time() - start_time)
-            print(f"[PROGRESS] Gemini 3.8 Flash High проводит Code Review... ({elapsed} сек)", flush=True)
-            if elapsed >= 300:
-                print("\n⚠ Превышен таймаут Code Review Gemini (300 сек). Завершаем процесс...", flush=True)
-                try:
-                    if sys.platform == "win32":
-                        subprocess.run(
-                            ["taskkill", "/PID", str(process.pid), "/T", "/F"],
-                            stdin=subprocess.DEVNULL,
-                            capture_output=True,
-                            timeout=5,
-                            creationflags=subprocess.CREATE_NO_WINDOW,
-                        )
-                    else:
-                        process.terminate()
-                except Exception:
-                    pass
-                break
-            time.sleep(1)
-        stdout, _ = process.communicate()
-        stdout = stdout or ""
+        stdout = _wait_reviewer_process(
+            process,
+            f"{model} проводит Code Review",
+            inactivity_timeout_seconds=300,
+        )
         total_time = int(time.time() - start_time)
         try:
             record_slot_request()
         except Exception:
             pass
 
-        if process.returncode == 0:
-            print(f"\n✔ Code Review от Gemini 3.8 Flash High завершен за {total_time} сек\n")
-            cleaned_output = _clean_review_output(stdout)
-            print("── Отчёт Gemini 3.8 Flash High ──")
-            print(cleaned_output)
-            is_approved = extract_review_verdict(stdout)
-            save_review_report(cleaned_output, "ПРИНЯТО" if is_approved else "ОТКЛОНЕНО", "Gemini 3.8 Flash High")
-            return is_approved
-        else:
-            err_text = str(stdout).lower()
-            if any(k in err_text for k in ["429", "quota", "exhausted", "limit", "resource"]):
-                print("\n↻ Лимит Gemini исчерпан. Ротация слота перед повторной попыткой...")
+        err_text = str(stdout).lower()
+        was_hung = any(k in err_text for k in ["ревьюер завис", "нет активности"])
+        eligibility_blocked = is_eligibility_error(stdout)
+
+        if eligibility_blocked:
+            print("\n✖ Gemini недоступен в текущей локации (Eligibility check failed).")
+            set_fatal_pipeline_error(
+                "eligibility",
+                "Gemini недоступен в текущей локации (Eligibility check failed). Переключите локацию VPN на Индию или США.",
+            )
+            return False
+
+        if is_auth_required_error(stdout):
+            if _is_pro_pool_model(model):
+                print("\n↻ PRO слот #4 требует повторного входа OAuth.")
                 try:
-                    record_slot_rate_limit()
+                    record_slot_auth_error(4)
                 except Exception:
                     pass
-                rotate_to_next_account()
+                return False
+            print("\n↻ Слот Gemini требует повторного входа OAuth. Переключаю слот...")
+            try:
+                cur = get_active_slot()
+                record_slot_auth_error(cur)
+                nxt = rotate_to_next_account()
+            except Exception:
+                cur, nxt = 1, 1
+            if nxt != cur:
+                time.sleep(1)
+                continue
+            return False
+
+        if process.returncode == 0 and not was_hung:
+            unwrapped = _extract_reviewer_stream_text(stdout)
+            if (
+                not re.search(r"ВЕРДИКТ:\s*(ПРИНЯТО|ОТКЛОНЕНО)", unwrapped, re.IGNORECASE)
+                and is_rate_limit_error(stdout)
+            ):
+                if _is_pro_pool_model(model):
+                    nxt_model = _next_pro_pool_model(model)
+                    print(f"\n↻ В ответе {model} обнаружен лимит квоты. Переключаюсь на пул {nxt_model}...")
+                    model = nxt_model
+                else:
+                    print("\n↻ В ответе Gemini обнаружен лимит квоты. Ротация слота...")
+                    try:
+                        record_slot_rate_limit()
+                    except Exception:
+                        pass
+                    rotate_to_next_account()
+                time.sleep(1)
+                continue
+            print(f"\n✔ Code Review от {model} завершен за {total_time} сек\n")
+            cleaned_output = _clean_review_output(unwrapped)
+            print(f"── Отчёт {model} ──")
+            print(cleaned_output)
+            is_approved = extract_review_verdict(unwrapped)
+            save_review_report(cleaned_output, "ПРИНЯТО" if is_approved else "ОТКЛОНЕНО", model)
+            return is_approved
+        else:
+            if is_rate_limit_error(stdout) or is_capacity_unavailable_error(stdout):
+                if _is_pro_pool_model(model):
+                    nxt_model = _next_pro_pool_model(model)
+                    print(f"\n↻ Лимит/ёмкость {model} исчерпаны. Переключаюсь на независимый пул {nxt_model}...")
+                    model = nxt_model
+                else:
+                    print("\n↻ Лимит/ёмкость Gemini исчерпаны. Ротация слота перед повторной попыткой...")
+                    try:
+                        record_slot_rate_limit()
+                    except Exception:
+                        pass
+                    rotate_to_next_account()
+                time.sleep(1)
+                continue
+            elif was_hung:
+                if _is_pro_pool_model(model):
+                    nxt_model = _next_pro_pool_model(model)
+                    print(f"\n↻ Ревьюер {model} завис. Переключаюсь на пул {nxt_model}...")
+                    model = nxt_model
+                else:
+                    print("\n↻ Ревьюер Gemini завис. Ротация слота перед повторной попыткой...")
+                    rotate_to_next_account()
                 time.sleep(1)
                 continue
             else:
-                print(f"\n✖ Ошибка Gemini 3.8 Flash High (код: {process.returncode})")
-                print(stdout)
+                print(f"\n✖ Ошибка {model} (код: {process.returncode})")
+                preview = format_cli_error_preview(stdout)
+                if preview:
+                    print(preview)
                 return False
 
     return False
@@ -822,11 +862,15 @@ def review_code_with_gemini_fallback(goal: str, code_text: str, tests_ok: bool, 
 def extract_review_verdict(output: str) -> bool:
     """Принимает только явный машинный вердикт, а не упоминание слова в пояснениях."""
     matches = re.findall(
-        r"(?m)^[\s•\*\#\-]*ВЕРДИКТ:\s*\*{0,2}(ПРИНЯТО|ОТКЛОНЕНО)\*{0,2}\s*$", output
+        r"(?m)^[\s•\*\#\-\`\"\']*ВЕРДИКТ:\s*[\*`\"\']*(ПРИНЯТО|ОТКЛОНЕНО)[\*`\"\'\.]*\s*$",
+        output,
     )
     if not matches:
         return False
     return matches[-1] == "ПРИНЯТО"
+
+
+_AGY_REVIEWER_MODELS = AGY_REVIEWER_MODELS
 
 
 def review_code(reviewer: str = "kimi") -> bool:
@@ -840,14 +884,126 @@ def review_code(reviewer: str = "kimi") -> bool:
     mode = reviewer.lower().strip()
     if mode in ["kimi", "kimi-code", "kimi-k3", "kimi-k3.1-pro"]:
         return review_code_with_kimi(allow_fallback=True)
-    if mode in ["gemini", "gemini-flash", "gemini-3.8-flash-high"]:
+    if mode in ["gemini", "gemini-flash"]:
         goal, _ = collect_code()
-        return review_code_with_gemini_fallback(goal, "", tests_ok, test_logs)
+        return review_code_with_gemini_fallback(goal, "", tests_ok, test_logs, model="gemini-4-hydrogen-high")
+    if mode in _AGY_REVIEWER_MODELS:
+        goal, _ = collect_code()
+        return review_code_with_gemini_fallback(goal, "", tests_ok, test_logs, model=mode)
     if mode in ["claude", "claude-opus"]:
         return review_code_with_claude(allow_fallback=True)
-    return review_code_with_kimi(allow_fallback=True)
+    # auto: приоритет отдельного пула Carbon -> Claude Pro -> Neon -> Claude CLI
+    goal, _ = collect_code()
+    return review_code_with_gemini_fallback(goal, "", tests_ok, test_logs, model=DEFAULT_REVIEWER_MODEL)
+
+
+def _call_llm_for_explanation(cmd: list[str], pop_anthropic_base: bool = False, timeout_sec: int = 240) -> str:
+    """Выполняет вызов LLM-ревьюера для генерации объяснения с потоковым чтением и защитой от зависаний."""
+    env = os.environ.copy()
+    if pop_anthropic_base:
+        env.pop("ANTHROPIC_BASE_URL", None)
+    env["PYTHONIOENCODING"] = "utf-8"
+    env["PYTHONUTF8"] = "1"
+    env["NODE_NO_WARNINGS"] = "1"
+
+    startupinfo = subprocess.STARTUPINFO() if sys.platform == "win32" else None
+    if startupinfo:
+        startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        startupinfo.wShowWindow = 0
+
+    try:
+        process = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            stdin=subprocess.DEVNULL,
+            env=env,
+            startupinfo=startupinfo,
+            creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
+        )
+        stdout = _wait_reviewer_process(
+            process,
+            "Ревьюер анализирует причины отклонения",
+            inactivity_timeout_seconds=timeout_sec,
+        )
+        if process.returncode == 0 and stdout:
+            return _extract_reviewer_stream_text(stdout).strip()
+    except Exception:
+        pass
+    return ""
+
+
+def explain_exhausted_attempts(goal: str, last_reason: str, reviewer: str = "kimi") -> str:
+    """Формирует финальное экспертное заключение ревьюера о дефектах и причинах невозможности сдачи проекта."""
+    print("\nℹ Ревьюер формирует финальное заключение о причинах отклонения и невозможности решения...")
+
+    prompt = (
+        "SECTION 1: UNBREAKABLE CORE DIRECTIVE.\n"
+        "SECTION 2: CORE PRINCIPLES OF OPERATION (KISS, DRY, FACTUAL SUPREMACY).\n"
+        "SECTION 3: PERSONA 'ABSOLUTE'. Extremely direct, concise, literal, zero pleasantries, no emojis. Отвечай строго на русском языке.\n\n"
+        "Ты Senior Principal Code Reviewer. Проект не был принят за максимальное число итераций исправления (5 попыток).\n"
+        f"Цель проекта: {goal[:6000]}\n\n"
+        f"История замечаний, ошибок и последнего отчета:\n{last_reason[:6000]}\n\n"
+        "Сформируй СТРОГОЕ экспертное заключение по следующему плану:\n"
+        "1. ЧТО ИМЕННО НЕ ТАК: исчерпывающий перечень критических дефектов и расхождений с целью, которые не удалось устранить.\n"
+        "2. ПОЧЕМУ НЕВОЗМОЖНО СДАТЬ: архитектурные, алгоритмические или средовые причины, по которым задача не может быть выполнена в текущей постановке/окружении.\n"
+        "3. ТРЕБУЕМЫЕ ДЕЙСТВИЯ: что конкретно нужно изменить пользователю в целях, ограничениях или данных для успешной реализации.\n\n"
+        "В первой строке напиши: 'ВЕРДИКТ: ОТКЛОНЕНО (ИСЧЕРПАН ЛИМИТ ПОПЫТОК)'."
+    )
+
+    mode = reviewer.lower().strip()
+    explanation = ""
+
+    if mode in ["kimi", "kimi-code", "kimi-k3", "kimi-k3.1-pro"]:
+        order = ["kimi", "claude", "gemini"]
+    elif mode in ["claude", "claude-opus"]:
+        order = ["claude", "gemini"]
+    elif mode in ["gemini", "gemini-flash", "gemini-3.8-flash-high"] or mode in _AGY_REVIEWER_MODELS:
+        order = ["gemini"]
+    else:
+        order = ["kimi", "claude", "gemini"]
+
+    for backend in order:
+        if backend == "kimi":
+            explanation = _call_llm_for_explanation(
+                get_kimi_command() + ["-p", prompt, "--model", "kimi-code/k3.1-pro", "--output-format", "text"]
+            )
+        elif backend == "claude":
+            cmd = ["claude", "-p", prompt, "--model", "opus", "--safe-mode", "--dangerously-skip-permissions", "--effort", "high"]
+            explanation = _call_llm_for_explanation(cmd, pop_anthropic_base=True)
+        elif backend == "gemini":
+            agy_model = mode if mode in _AGY_REVIEWER_MODELS else DEFAULT_REVIEWER_MODEL
+            if _is_pro_pool_model(agy_model):
+                try:
+                    switch_to_pro_slot()
+                except Exception:
+                    pass
+            cmd = ["agy", "-p", prompt, "--model", agy_model, "--dangerously-skip-permissions", "--print-timeout", "0", "--disable-slash-commands", "--output-format", "stream-json"]
+            explanation = _call_llm_for_explanation(cmd)
+        if explanation:
+            break
+
+    if not explanation:
+        explanation = (
+            "ВЕРДИКТ: ОТКЛОНЕНО (ИСЧЕРПАН ЛИМИТ ПОПЫТОК)\n\n"
+            "## 1. ЧТО НЕ ТАК\n"
+            "За отведённые итерации кодовая база не удовлетворила критериям приёмки:\n"
+            f"{last_reason}\n\n"
+            "## 2. ПОЧЕМУ НЕВОЗМОЖНО СДАТЬ\n"
+            "Автоматические итерации исправления не устранили выявленные дефекты архитектуры, тестов или окружения.\n\n"
+            "## 3. ТРЕБУЕМЫЕ ДЕЙСТВИЯ\n"
+            "Уточните постановку задачи, проверьте журнал QA/ревьюера и устраните блокирующие ограничения перед повторным запуском."
+        )
+
+    cleaned = _clean_review_output(explanation)
+    save_review_report(cleaned, "ОТКЛОНЕНО (ИСЧЕРПАН ЛИМИТ ПОПЫТОК)", f"Ревьюер ({reviewer})")
+    return cleaned
+
 
 if __name__ == "__main__":
-    rev_type = sys.argv[1] if len(sys.argv) > 1 else "kimi"
+    rev_type = sys.argv[1] if len(sys.argv) > 1 else DEFAULT_REVIEWER_MODEL
     is_approved = review_code(reviewer=rev_type)
     sys.exit(0 if is_approved else 1)

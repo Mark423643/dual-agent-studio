@@ -9,7 +9,25 @@ import threading
 import time
 from typing import Any
 
-from account_manager import record_slot_rate_limit, record_slot_request, rotate_to_next_account
+from account_manager import (
+    get_active_slot,
+    record_slot_auth_error,
+    record_slot_rate_limit,
+    record_slot_request,
+    rotate_to_next_account,
+)
+from cli_utils import (
+    extract_stream_json_text,
+    format_cli_error_preview,
+    is_auth_required_error,
+    is_capacity_unavailable_error,
+    is_eligibility_error,
+    is_rate_limit_error,
+    kill_process_tree,
+    set_fatal_pipeline_error,
+    wait_process_with_activity,
+)
+from model_registry import DEFAULT_WORKER_MODEL, WORKER_CAPACITY_FALLBACK
 from planner import get_kimi_command, validate_plan
 
 if hasattr(sys.stdout, "reconfigure"):
@@ -31,9 +49,26 @@ def _validate_generated_file(target_file: str) -> tuple[bool, str]:
     return True, ""
 
 
+def _update_task_status_in_plan(task_id: Any, status: str) -> None:
+    """Обновляет статус конкретной задачи в plan.json (pending, in_progress, done, failed)."""
+    if not os.path.exists("plan.json"):
+        return
+    try:
+        with open("plan.json", "r", encoding="utf-8") as f:
+            plan = json.load(f)
+        for t in plan.get("tasks", []):
+            if str(t.get("id")) == str(task_id):
+                t["status"] = status
+        with open("plan.json", "w", encoding="utf-8") as f:
+            json.dump(plan, f, ensure_ascii=False, indent=2)
+    except Exception:
+        pass
+
+
 def _extract_code_from_output(raw: str) -> str:
-    """Извлекает самый длинный блок кода из markdown-ответа CLI."""
-    blocks = re.findall(r"```(?:python|py)?\s*\n(.*?)\n```", raw, re.DOTALL | re.IGNORECASE)
+    """Извлекает самый длинный блок кода из markdown-ответа или stream-json CLI."""
+    text = extract_stream_json_text(raw)
+    blocks = re.findall(r"```(?:python|py)?\s*\n(.*?)\n```", text, re.DOTALL | re.IGNORECASE)
     if blocks:
         return max(blocks, key=len).strip()
     return ""
@@ -54,81 +89,26 @@ def _is_valid_fallback_code(target_file: str, candidate: str) -> bool:
 
 def _kill_process_tree(pid: int) -> None:
     """Безопасно и чисто завершает дерево процессов воркера."""
-    try:
-        if sys.platform == "win32":
-            subprocess.run(
-                ["taskkill", "/PID", str(pid), "/T", "/F"],
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                timeout=5,
-                creationflags=subprocess.CREATE_NO_WINDOW,
-            )
-        else:
-            os.kill(pid, signal.SIGKILL)
-    except Exception:
-        pass
+    kill_process_tree(pid)
 
 
 def _wait_with_progress(
-    process: subprocess.Popen[str],
+    process: Any,
     task_id: Any,
     worker_label: str = "Воркер",
     target_file: str = "",
-    timeout_seconds: int = 0,
+    inactivity_timeout_seconds: int = 500,
 ) -> str:
-    """Непрерывно считывает вывод CLI, предотвращая зависание при переполнении pipe или потере процесса."""
-    output: list[str] = []
-
-    def read_output() -> None:
-        try:
-            stdout, _ = process.communicate()
-            output.append(stdout or "")
-        except Exception:
-            output.append("")
-
-    reader = threading.Thread(target=read_output, daemon=True)
-    reader.start()
-    started = time.monotonic()
-    last_file_mtime = (
-        os.path.getmtime(target_file)
-        if target_file and os.path.isfile(target_file)
-        else 0.0
+    """Считывает вывод воркера потоково, отслеживает активность и дожидается завершения."""
+    return wait_process_with_activity(
+        process,
+        progress_label=f"{worker_label} выполняет задачу #{task_id}",
+        inactivity_timeout_seconds=inactivity_timeout_seconds,
+        poll_interval_print=2.0,
+        target_file=target_file,
+        hang_marker="воркер завис",
+        kill_fn=_kill_process_tree,
     )
-
-    while reader.is_alive():
-        elapsed = int(time.monotonic() - started)
-        print(f"[PROGRESS] {worker_label} выполняет задачу #{task_id}... ({elapsed} сек)", flush=True)
-
-        # Защита 1: файл обновился, синтаксически валиден, но CLI бездействует дольше 30 секунд
-        if target_file and os.path.isfile(target_file):
-            current_mtime = os.path.getmtime(target_file)
-            if current_mtime > last_file_mtime:
-                file_idle = time.time() - current_mtime
-                if (file_idle > 30 and elapsed > 60) or (file_idle > 15 and elapsed > 120):
-                    valid, _ = _validate_generated_file(target_file)
-                    if valid:
-                        print(
-                            f"\n⚠ Целевой файл {target_file} успешно создан и валиден, но CLI удерживает процесс. "
-                            f"Принудительно завершаем воркер...",
-                            flush=True,
-                        )
-                        _kill_process_tree(process.pid)
-                        break
-
-        # Защита 2: проверка таймаута (только если timeout_seconds > 0)
-        if timeout_seconds > 0 and elapsed >= timeout_seconds:
-            print(
-                f"\n⚠ Превышен таймаут выполнения задачи ({timeout_seconds} сек). "
-                f"Принудительное завершение зависшего воркера...",
-                flush=True,
-            )
-            _kill_process_tree(process.pid)
-            break
-
-        reader.join(timeout=1.0)
-
-    reader.join(timeout=3.0)
-    return output[0] if output else ""
 
 
 def _load_project_memory() -> str:
@@ -148,7 +128,7 @@ def _load_project_memory() -> str:
 
 
 def _get_worker_cmd_and_env(
-    backend: str, prompt: str, model: str = "gemini-3.8-flash-high"
+    backend: str, prompt: str, model: str = DEFAULT_WORKER_MODEL
 ) -> tuple[list[str], dict[str, str], str]:
     env = os.environ.copy()
     env["NODE_NO_WARNINGS"] = "1"
@@ -193,19 +173,33 @@ def _get_worker_cmd_and_env(
             "--print-timeout",
             "0",
             "--disable-slash-commands",
+            "--output-format",
+            "stream-json",
         ]
-        label = "Воркер Gemini 3.8 Flash High"
+        label = f"Воркер {model}"
     return cmd, env, label
 
 
-def _next_fallback_backend(current: str, tried: set[str]) -> str | None:
-    for candidate in ("kimi", "claude", "gemini"):
+_FLASH_CAPACITY_FALLBACK = WORKER_CAPACITY_FALLBACK
+
+
+def _next_capacity_fallback_model(model: str) -> str | None:
+    return _FLASH_CAPACITY_FALLBACK.get(model)
+
+
+def _next_fallback_backend(current: str, tried: set[str], allow_kimi: bool = False) -> str | None:
+    order = ("gemini", "claude") if not allow_kimi else ("gemini", "kimi", "claude")
+    for candidate in order:
         if candidate != current and candidate not in tried:
             return candidate
     return None
 
 
-def execute_plan_with_gemini(model: str = "gemini-3.8-flash-high", worker: str = "auto") -> bool:
+def execute_plan_with_gemini(
+    model: str = DEFAULT_WORKER_MODEL,
+    worker: str = "auto",
+    allow_kimi_fallback: bool = False,
+) -> bool:
     if not os.path.exists("plan.json"):
         print("✖ Ошибка: файл plan.json не найден. Сначала запустите Архитектора!")
         return False
@@ -231,6 +225,7 @@ def execute_plan_with_gemini(model: str = "gemini-3.8-flash-high", worker: str =
         desc = task["description"]
         target_file = task["target_file"]
 
+        _update_task_status_in_plan(task_id, "in_progress")
         print(f"\n[TASK_START: {index}/{total_tasks}]")
         print(f"● Задача {index}/{total_tasks} (#{task_id}): {target_file}")
 
@@ -239,6 +234,10 @@ def execute_plan_with_gemini(model: str = "gemini-3.8-flash-high", worker: str =
             os.makedirs(target_dir, exist_ok=True)
 
         mem_ctx = _load_project_memory()
+        if len(mem_ctx) > 3000:
+            mem_ctx = mem_ctx[:2900] + "\n... [память проекта сокращена] ...\n\n"
+        safe_goal = goal[:6000] if len(goal) > 6000 else goal
+        safe_desc = desc[:12000] if len(desc) > 12000 else desc
         prompt = (
             "ТЫ SENIOR SOFTWARE ENGINEER. РЕАЛИЗУЙ ЗАДАЧУ ПОД КЛЮЧ.\n"
             "КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНО: заглушки ('// ... existing code ...', 'pass', 'TODO'), "
@@ -250,9 +249,10 @@ def execute_plan_with_gemini(model: str = "gemini-3.8-flash-high", worker: str =
             "3. Обработка краевых случаев: пустые входные данные, None, неверные типы, граничные значения с явными исключениями (ValueError, TypeError).\n"
             "4. Если задача - тесты (unittest): напиши полноценные тест-кейсы с проверкой как успешных сценариев, "
             "так и исключений (assertRaises), граничных условий и валидации.\n"
-            "5. Код должен немедленно компилироваться и успешно проходить тесты.\n\n"
-            f"Общая цель проекта: {goal}\n"
-            f"Спецификация задачи #{task_id}: {desc}\n"
+            "5. Код должен немедленно компилироваться и успешно проходить тесты. "
+            "Не читай лишние файлы без необходимости и не запускай полный набор тестов всего репозитория (`unittest discover`) на обычных задачах — проверяй только синтаксис (`python -m py_compile`) или конкретный тестовый файл, если редактируешь тесты.\n\n"
+            f"Общая цель проекта: {safe_goal}\n"
+            f"Спецификация задачи #{task_id}: {safe_desc}\n"
             f"Целевой файл: {target_file}\n\n"
             "Файл может уже существовать: прочитай его и аккуратно дополни/реализуй текущую задачу, "
             "сохраняя результаты предыдущих задач.\n"
@@ -260,19 +260,27 @@ def execute_plan_with_gemini(model: str = "gemini-3.8-flash-high", worker: str =
         )
 
         task_success = False
-        attempt_backend = current_backend
+        attempt_backend = "gemini" if worker == "auto" else current_backend
+        active_model = model
         tried_backends: set[str] = set()
         gemini_quota_retries = 0
+        gemini_capacity_retries = 0
 
-        for _attempt in range(6):
-            cmd, env, label = _get_worker_cmd_and_env(attempt_backend, prompt, model)
+        for _attempt in range(8):
+            cmd, env, label = _get_worker_cmd_and_env(attempt_backend, prompt, active_model)
             startupinfo = subprocess.STARTUPINFO() if sys.platform == "win32" else None
             if startupinfo:
                 startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
                 startupinfo.wShowWindow = 0
 
             started = time.monotonic()
-            started_epoch = time.time()
+            prev_stat: tuple[int, int] | None = None
+            if os.path.isfile(target_file):
+                try:
+                    st = os.stat(target_file)
+                    prev_stat = (st.st_mtime_ns, st.st_size)
+                except OSError:
+                    prev_stat = None
             try:
                 process = subprocess.Popen(
                     cmd,
@@ -290,12 +298,11 @@ def execute_plan_with_gemini(model: str = "gemini-3.8-flash-high", worker: str =
             except OSError as exc:
                 print(f"✖ Ошибка запуска процесса {cmd[0]}: {exc}")
                 tried_backends.add(attempt_backend)
-                if worker == "auto":
-                    nxt = _next_fallback_backend(attempt_backend, tried_backends)
+                if worker == "auto" and allow_kimi_fallback:
+                    nxt = _next_fallback_backend(attempt_backend, tried_backends, allow_kimi=True)
                     if nxt:
                         print(f"↻ Переключаю воркер на {nxt}...", flush=True)
                         attempt_backend = nxt
-                        current_backend = nxt
                         continue
                 break
 
@@ -305,26 +312,32 @@ def execute_plan_with_gemini(model: str = "gemini-3.8-flash-high", worker: str =
                 worker_label=label,
                 target_file=target_file,
             )
-            if attempt_backend == "gemini":
-                try:
-                    record_slot_request()
-                except Exception:
-                    pass
 
             file_valid, validation_error = _validate_generated_file(target_file)
-            file_was_updated = (
-                os.path.isfile(target_file)
-                and os.path.getmtime(target_file) >= (started_epoch - 2.0)
-            )
+            file_was_updated = False
+            if os.path.isfile(target_file):
+                try:
+                    curr_st = os.stat(target_file)
+                    curr_stat = (curr_st.st_mtime_ns, curr_st.st_size)
+                    file_was_updated = prev_stat is None or curr_stat != prev_stat
+                except OSError:
+                    file_was_updated = False
+            worker_hung = "воркер завис" in str(stdout).lower()
 
-            if file_valid and file_was_updated:
+            if file_valid and file_was_updated and process.returncode == 0 and not worker_hung:
+                if attempt_backend == "gemini":
+                    try:
+                        record_slot_request()
+                    except Exception:
+                        pass
                 elapsed = int(time.monotonic() - started)
                 print(f"\n✔ Задача #{task_id} успешно завершена за {elapsed} сек ({label})")
                 print(f"[TASK_DONE: {index}/{total_tasks}]")
+                _update_task_status_in_plan(task_id, "done")
                 task_success = True
                 break
 
-            if process.returncode == 0:
+            if process.returncode == 0 and not worker_hung:
                 if not file_valid and stdout:
                     candidate_code = _extract_code_from_output(stdout)
                     if _is_valid_fallback_code(target_file, candidate_code):
@@ -336,9 +349,15 @@ def execute_plan_with_gemini(model: str = "gemini-3.8-flash-high", worker: str =
                             pass
 
                 if file_valid:
+                    if attempt_backend == "gemini":
+                        try:
+                            record_slot_request()
+                        except Exception:
+                            pass
                     elapsed = int(time.monotonic() - started)
                     print(f"\n✔ Задача #{task_id} успешно завершена за {elapsed} сек ({label})")
                     print(f"[TASK_DONE: {index}/{total_tasks}]")
+                    _update_task_status_in_plan(task_id, "done")
                     task_success = True
                     break
             else:
@@ -346,65 +365,126 @@ def execute_plan_with_gemini(model: str = "gemini-3.8-flash-high", worker: str =
 
             err_text = stdout.lower()
 
-            if attempt_backend == "gemini" and any(
-                term in err_text for term in ("eligibility check failed", "not currently available in your location")
-            ):
+            if attempt_backend == "gemini" and is_eligibility_error(stdout):
                 print(f"\n✖ Задача #{task_id}: Gemini недоступен в текущей локации (Eligibility check failed).")
+                print("  Google Code Assist блокирует запросы: VPN подключен к европейской локации (Германия/Cloudflare),")
+                print("  которая несовместима с индийской подпиской Jio на ваших аккаунтах Google AI Pro.")
+                print("  Решение: переключите локацию в CheezyVPN на Индию или США.")
                 tried_backends.add("gemini")
-                if worker == "auto":
-                    nxt = _next_fallback_backend("gemini", tried_backends)
+                if worker == "auto" and allow_kimi_fallback:
+                    nxt = _next_fallback_backend("gemini", tried_backends, allow_kimi=True)
                     if nxt:
-                        print("↻ Автоматически переключаю воркер на Kimi K3.1 Pro (Kimi Code)...", flush=True)
+                        print("↻ Резервный запуск через Kimi K3.1 Pro (Kimi Code)...", flush=True)
                         attempt_backend = nxt
-                        current_backend = nxt
                         time.sleep(0.5)
                         continue
                 else:
-                    print("⚠ Включите VPN или выберите воркер «Авто» / «Kimi K3.1 Pro» в левой панели.")
+                    print("⚠ Автоматическое списание квоты Kimi Code заблокировано для защиты ваших лимитов.")
+                set_fatal_pipeline_error(
+                    "eligibility",
+                    "Gemini недоступен в текущей локации (Eligibility check failed). Переключите локацию VPN на Индию или США.",
+                )
                 break
 
-            if attempt_backend == "gemini" and any(
-                key in err_text for key in ("429", "quota", "exhausted", "limit", "resource")
-            ):
+            if attempt_backend == "gemini" and is_auth_required_error(stdout):
+                print("\n⚠ Слот Gemini требует повторного входа OAuth.")
+                try:
+                    cur = get_active_slot()
+                    record_slot_auth_error(cur)
+                except Exception:
+                    cur = 1
+                if gemini_quota_retries < 2:
+                    gemini_quota_retries += 1
+                    new_slot = rotate_to_next_account()
+                    if new_slot != cur:
+                        print(f"↻ Переключено на авторизованный слот #{new_slot}...", flush=True)
+                        time.sleep(1)
+                        continue
+                tried_backends.add("gemini")
+                if worker == "auto" and allow_kimi_fallback:
+                    nxt = _next_fallback_backend("gemini", tried_backends, allow_kimi=True)
+                    if nxt:
+                        attempt_backend = nxt
+                        time.sleep(0.5)
+                        continue
+                break
+
+            if attempt_backend == "gemini" and is_rate_limit_error(stdout):
                 limit_name = "Недельный лимит" if any(word in err_text for word in ("week", "weekly")) else "Временный лимит"
                 print(f"\n↻ {limit_name} Gemini исчерпан.")
                 try:
                     record_slot_rate_limit()
                 except Exception:
                     pass
-                if worker == "gemini" and gemini_quota_retries < 2:
+                if gemini_quota_retries < 2:
                     gemini_quota_retries += 1
-                    rotate_to_next_account()
+                    new_slot = rotate_to_next_account()
+                    print(f"↻ Авто-ротация аккаунта Gemini: переключено на слот #{new_slot}...", flush=True)
                     time.sleep(1)
                     continue
                 tried_backends.add("gemini")
-                if worker == "auto":
-                    nxt = _next_fallback_backend("gemini", tried_backends)
+                if worker == "auto" and allow_kimi_fallback:
+                    nxt = _next_fallback_backend("gemini", tried_backends, allow_kimi=True)
                     if nxt:
-                        print("↻ Автоматически переключаю воркер на Kimi K3.1 Pro...", flush=True)
+                        print(f"↻ Все слоты Gemini исчерпаны. Резервный запуск через Kimi K3.1 Pro...", flush=True)
                         attempt_backend = nxt
-                        current_backend = nxt
                         continue
+                else:
+                    print("⚠ Все слоты Gemini исчерпаны. Резервный расход Kimi заблокирован для защиты лимитов.")
+                break
+
+            if attempt_backend == "gemini" and is_capacity_unavailable_error(stdout):
+                print(f"\n↻ На сервере нет свободной ёмкости для модели {active_model} (503 UNAVAILABLE).", flush=True)
+                nxt_model = _next_capacity_fallback_model(active_model)
+                if nxt_model:
+                    print(f"↻ Понижаю модель воркера на {nxt_model}...", flush=True)
+                    active_model = nxt_model
+                    time.sleep(1)
+                    continue
+                if gemini_capacity_retries < 2:
+                    gemini_capacity_retries += 1
+                    new_slot = rotate_to_next_account()
+                    print(f"↻ Пробую другой слот аккаунта (#{new_slot}) при перегрузке сервера...", flush=True)
+                    time.sleep(1)
+                    continue
+                tried_backends.add("gemini")
+                if worker == "auto" and allow_kimi_fallback:
+                    nxt = _next_fallback_backend("gemini", tried_backends, allow_kimi=True)
+                    if nxt:
+                        print("↻ Все Flash-модели Gemini перегружены. Резервный запуск через Kimi K3.1 Pro...", flush=True)
+                        attempt_backend = nxt
+                        time.sleep(0.5)
+                        continue
+                else:
+                    print("⚠ Все Flash-модели Gemini перегружены (503). Резервный расход Kimi заблокирован для защиты лимитов.")
                 break
 
             if attempt_backend == "gemini" and any(
-                key in err_text for key in ("print timeout", "deadline_exceeded", "таймаут выполнения задачи")
+                key in err_text for key in ("завис", "нет активности", "deadline_exceeded", "print timeout")
             ):
-                print("\n↻ Превышено время ответа Gemini. Автоматически переключаю воркер на Kimi K3.1 Pro...", flush=True)
+                if gemini_quota_retries < 2:
+                    gemini_quota_retries += 1
+                    new_slot = rotate_to_next_account()
+                    print(f"\n↻ Зафиксировано зависание Gemini на слоте. Пробую ротацию на слот #{new_slot}...", flush=True)
+                    time.sleep(1)
+                    continue
                 tried_backends.add("gemini")
-                if worker == "auto":
-                    nxt = _next_fallback_backend("gemini", tried_backends)
+                if worker == "auto" and allow_kimi_fallback:
+                    print(f"\n↻ Зафиксировано зависание Gemini на всех доступных слотах. Резервный запуск через Kimi K3.1 Pro...", flush=True)
+                    nxt = _next_fallback_backend("gemini", tried_backends, allow_kimi=True)
                     if nxt:
                         attempt_backend = nxt
-                        current_backend = nxt
                         time.sleep(0.5)
                         continue
+                else:
+                    print("\n⚠ Зависание Gemini на слотах. Резервный расход Kimi заблокирован для защиты лимитов.")
                 break
 
-            if attempt_backend == "kimi" and any(key in err_text for key in ("auth_error", "subscription")):
-                print("\n✖ Ошибка авторизации или подписки Kimi Code.")
+            if attempt_backend == "kimi" and any(key in err_text for key in ("auth_error", "subscription", "usage limit", "5-hour")):
+                print("\n✖ Ошибка: исчерпан 5-часовой лимит запросов или отсутствует авторизация Kimi Code.")
             elif attempt_backend == "claude" and any(
-                key in err_text for key in ("not logged in", "please run /login", '"loggedIn": false')
+                key in err_text
+                for key in ("not logged in", "please run /login", '"loggedIn": false', "oauth", "failed to authenticate")
             ):
                 print("\n✖ Claude CLI не авторизован (выполните вход через `claude auth login`).")
             else:
@@ -413,19 +493,21 @@ def execute_plan_with_gemini(model: str = "gemini-3.8-flash-high", worker: str =
                     print(f"✖ Валидация файла {target_file}: {validation_error}")
 
             if stdout:
-                print(stdout[:700].strip())
+                preview = format_cli_error_preview(stdout)
+                if preview:
+                    print(preview)
 
             tried_backends.add(attempt_backend)
-            if worker == "auto":
-                nxt = _next_fallback_backend(attempt_backend, tried_backends)
+            if worker == "auto" and allow_kimi_fallback:
+                nxt = _next_fallback_backend(attempt_backend, tried_backends, allow_kimi=True)
                 if nxt:
                     print(f"↻ Пробую выполнить задачу через резервный воркер ({nxt})...", flush=True)
                     attempt_backend = nxt
-                    current_backend = nxt
                     continue
             break
 
         if not task_success:
+            _update_task_status_in_plan(task_id, "failed")
             print(f"✖ Критическая ошибка: не удалось выполнить задачу #{task_id}")
             return False
 

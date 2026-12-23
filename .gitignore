@@ -16,11 +16,13 @@ venv.bak/
 # PyInstaller & Build artifacts
 build/
 dist/
+_internal/
 *.manifest
 *.spec.bak
 
 # Large Executables & Binaries (distributed via GitHub Releases)
 *.exe
+*.exe.old
 *.dll
 *.pyd
 
@@ -54,3 +56,9 @@ Thumbs.db
 # Local archives and generated task outputs
 _archive_calculator/
 scratch/
+plan.json
+qa_report.txt
+review_report.txt
+kimi_project_audit.md
+apply_app_patches.py
+.dual_agent_goal.tmp

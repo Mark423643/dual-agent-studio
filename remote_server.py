@@ -1,892 +1,1417 @@
-import os
-import sys
-import re
-import json
-import time
-import socket
-import threading
-import subprocess
+import hmac
 import io
-from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
-from urllib.parse import urlparse, parse_qs
+import json
+import os
+import queue
+import re
+import secrets
+import socket
+import subprocess
+import sys
+import threading
+import time
+from http.cookies import SimpleCookie
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlencode, urlparse, parse_qs
 
-if hasattr(sys.stdout, 'reconfigure'):
+from account_manager import (
+    cycle_next_account,
+    fetch_live_antigravity_quota,
+    get_account_status,
+    get_current_email,
+    rotate_to_next_account,
+    start_live_quota_polling,
+    switch_account,
+    switch_to_pro_slot,
+)
+from model_registry import (
+    ALLOWED_ARCHITECT_MODELS as _ALLOWED_ARCHITECT_MODELS,
+    ALLOWED_WORKER_MODELS as _ALLOWED_WORKER_MODELS,
+    DEFAULT_ARCHITECT_MODEL,
+    DEFAULT_REVIEWER_MODEL,
+    DEFAULT_WORKER_MODEL,
+)
+from remote_ui import HTML_DASHBOARD
+
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+if hasattr(sys.stderr, "reconfigure"):
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+
+APP_DIR = os.path.dirname(os.path.abspath(sys.executable if getattr(sys, "frozen", False) else __file__))
+_MAX_REQUEST_BYTES = 512 * 1024
+_MAX_GOAL_CHARS = 100_000
+_AUTH_COOKIE_NAME = "studio_token"
+
+
+def _load_or_create_access_token() -> str:
+    """Загружает постоянный токен удалённого доступа либо создаёт новый и сохраняет его в ~/.gemini."""
+    gemini_dir = os.path.expanduser("~/.gemini")
+    token_path = os.path.join(gemini_dir, "remote_access_token")
+    if os.path.isfile(token_path):
+        try:
+            with open(token_path, "r", encoding="utf-8") as f:
+                saved = f.read().strip()
+            if len(saved) >= 16:
+                return saved
+        except Exception:
+            pass
+    info_path = os.path.join(gemini_dir, "remote_access_info.json")
+    if os.path.isfile(info_path):
+        try:
+            with open(info_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            saved = str(data.get("token") or "").strip()
+            if len(saved) >= 16:
+                os.makedirs(gemini_dir, exist_ok=True)
+                with open(token_path, "w", encoding="utf-8") as tf:
+                    tf.write(saved)
+                return saved
+        except Exception:
+            pass
+    fresh = secrets.token_urlsafe(32)
     try:
-        sys.stdout.reconfigure(encoding='utf-8', errors='replace')
+        os.makedirs(gemini_dir, exist_ok=True)
+        with open(token_path, "w", encoding="utf-8") as tf:
+            tf.write(fresh)
     except Exception:
         pass
-if hasattr(sys.stderr, 'reconfigure'):
-    try:
-        sys.stderr.reconfigure(encoding='utf-8', errors='replace')
-    except Exception:
-        pass
+    return fresh
 
-from account_manager import get_account_status, switch_account
 
-if getattr(sys, "frozen", False):
-    APP_DIR = os.path.dirname(os.path.abspath(sys.executable))
-else:
-    APP_DIR = os.path.dirname(os.path.abspath(__file__))
+_ACCESS_TOKEN = _load_or_create_access_token()
+
 
 def get_python_interpreter() -> str:
-    venv_py = os.path.join(APP_DIR, ".venv", "Scripts", "python.exe")
-    if os.path.exists(venv_py):
-        return venv_py
+    venv_python = os.path.join(APP_DIR, ".venv", "Scripts", "python.exe")
+    if os.path.exists(venv_python):
+        return venv_python
+    if getattr(sys, "frozen", False):
+        return sys.executable
     return sys.executable
 
-HTML_DASHBOARD = """<!DOCTYPE html>
-<html lang="ru">
-<head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Dual Agent Studio - Remote Control</title>
-<style>
-  :root {
-    --bg-dark: #0d1017;
-    --sidebar-bg: #131722;
-    --card-bg: #181c28;
-    --border: #252b3d;
-    --accent: #6366f1;
-    --accent-hover: #4f46e5;
-    --success: #10b981;
-    --danger: #f43f5e;
-    --warning: #f59e0b;
-    --text: #f8fafc;
-    --muted: #94a3b8;
-  }
-  * { box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
-  body { background: var(--bg-dark); color: var(--text); padding: 16px; min-height: 100vh; }
-  .header { display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--border); padding-bottom: 14px; margin-bottom: 16px; flex-wrap: wrap; gap: 10px; }
-  .title { font-size: 20px; font-weight: 700; color: #fff; display: flex; align-items: center; gap: 8px; }
-  .header-actions { display: flex; align-items: center; gap: 8px; }
-  .status-badge { font-size: 13px; font-weight: 600; padding: 4px 10px; border-radius: 6px; background: rgba(16, 185, 129, 0.15); color: var(--success); border: 1px solid var(--success); }
-  .status-badge.busy { background: rgba(56, 189, 248, 0.15); color: var(--accent); border-color: var(--accent); }
-  
-  .card { background: var(--card-bg); border: 1px solid var(--border); border-radius: 10px; padding: 16px; margin-bottom: 16px; }
-  .card-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
-  .card-title { font-size: 13px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: 0.5px; }
 
-  .lan-pill { background: #121520; border: 1px solid var(--border); padding: 4px 10px; border-radius: 6px; font-size: 12px; font-family: Consolas, monospace; color: var(--accent); cursor: pointer; }
-  .lan-pill:hover { border-color: var(--accent); }
+def _get_active_project_dir() -> str:
+    """Возвращает активную папку проекта из конфигурации студии либо APP_DIR."""
+    cfg_path = os.path.join(os.path.expanduser("~/.gemini"), "dual_agent_projects.json")
+    if os.path.isfile(cfg_path):
+        try:
+            with open(cfg_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            saved_dir = data.get("current_project_dir", "")
+            if isinstance(saved_dir, str) and saved_dir and os.path.isdir(saved_dir):
+                return os.path.abspath(saved_dir)
+        except Exception:
+            pass
+    return APP_DIR
 
-  .slots-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; margin-bottom: 14px; }
-  .slot-item { background: #121520; border: 1px solid var(--border); border-radius: 8px; padding: 10px; font-size: 12px; }
-  .slot-item.active { border-color: var(--success); border-width: 2px; }
-  .slot-name { font-weight: 700; color: #fff; margin-bottom: 4px; display: flex; justify-content: space-between; }
-  .slot-email { color: var(--muted); margin-bottom: 8px; word-break: break-all; }
-  .btn-slot { background: #2563eb; color: #fff; border: none; border-radius: 5px; padding: 6px 10px; font-size: 11px; font-weight: 600; cursor: pointer; width: 100%; transition: background 0.2s; }
-  .btn-slot:hover { background: #1d4ed8; }
-  .btn-slot:disabled { background: #272c3d; color: var(--muted); cursor: default; }
 
-  .steps-row { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 12px; }
-  @media (max-width: 600px) { .steps-row { grid-template-columns: 1fr 1fr; } }
-  .step-box { background: #121520; border: 1px solid var(--border); border-radius: 8px; padding: 10px; text-align: center; font-size: 11px; }
-  .step-box.active { border-color: var(--accent); color: var(--accent); font-weight: 700; }
-  .step-box.done { border-color: var(--success); color: var(--success); }
+def _get_recent_projects() -> list[str]:
+    """Возвращает список недавних проектов из конфигурации dual_agent_projects.json."""
+    cfg_path = os.path.join(os.path.expanduser("~/.gemini"), "dual_agent_projects.json")
+    if os.path.isfile(cfg_path):
+        try:
+            with open(cfg_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            recents = data.get("recent_projects", [])
+            if isinstance(recents, list):
+                return [os.path.abspath(p) for p in recents if isinstance(p, str) and os.path.isdir(p)]
+        except Exception:
+            pass
+    active = _get_active_project_dir()
+    return [active] if active and os.path.isdir(active) else []
 
-  .controls-row { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 6px; }
-  .input-goal { flex: 1; min-width: 240px; background: #121520; border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; color: #fff; font-size: 14px; }
-  .input-goal:focus { outline: none; border-color: var(--accent); }
-  .btn { border: none; border-radius: 8px; padding: 12px 18px; font-size: 14px; font-weight: 700; cursor: pointer; }
-  .btn-start { background: var(--success); color: #fff; }
-  .btn-start:hover { background: #059669; }
-  .btn-start:disabled { background: #272c3d; color: var(--muted); cursor: not-allowed; }
-  .btn-stop { background: var(--danger); color: #fff; }
-  .btn-stop:hover { background: #dc2626; }
-  .btn-stop:disabled { background: #272c3d; color: var(--muted); cursor: not-allowed; }
-  .btn-reset { background: #2b3145; color: #cbd5e1; }
-  .btn-reset:hover { background: #373e54; }
 
-  .tabs-nav { display: flex; gap: 8px; margin-bottom: 10px; border-bottom: 1px solid var(--border); padding-bottom: 6px; }
-  .tab-btn { background: transparent; border: none; color: var(--muted); font-size: 13px; font-weight: 600; padding: 6px 12px; cursor: pointer; border-radius: 6px; }
-  .tab-btn.active { color: #fff; background: #272c3d; }
+def _get_chat_names() -> dict[str, str]:
+    """Возвращает словарь названий чатов из конфигурации dual_agent_projects.json."""
+    cfg_path = os.path.join(os.path.expanduser("~/.gemini"), "dual_agent_projects.json")
+    if os.path.isfile(cfg_path):
+        try:
+            with open(cfg_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            names = data.get("chat_names", {})
+            if isinstance(names, dict):
+                return {os.path.abspath(k): str(v) for k, v in names.items() if isinstance(k, str)}
+        except Exception:
+            pass
+    return {}
 
-  .terminal { background: #080a0f; border: 1px solid var(--border); border-radius: 8px; padding: 12px; font-family: Consolas, monospace; font-size: 12px; height: 320px; overflow-y: auto; white-space: pre-wrap; line-height: 1.5; color: #cbd5e1; }
-  .plan-box { background: #080a0f; border: 1px solid var(--border); border-radius: 8px; padding: 12px; font-family: Consolas, monospace; font-size: 12px; height: 320px; overflow-y: auto; white-space: pre-wrap; line-height: 1.5; color: #cbd5e1; }
-  .qa-box { background: #080a0f; border: 1px solid var(--border); border-radius: 8px; padding: 12px; font-family: Consolas, monospace; font-size: 12px; height: 320px; overflow-y: auto; white-space: pre-wrap; line-height: 1.5; color: #cbd5e1; }
-  .review-box { background: #080a0f; border: 1px solid var(--border); border-radius: 8px; padding: 12px; font-family: Consolas, monospace; font-size: 12px; height: 320px; overflow-y: auto; white-space: pre-wrap; line-height: 1.5; color: #cbd5e1; }
 
-  /* Modal QR */
-  .modal-overlay { display: none; position: fixed; top: 0; left: 0; right: 0; bottom: 0; background: rgba(0,0,0,0.75); z-index: 1000; align-items: center; justify-content: center; }
-  .modal-overlay.open { display: flex; }
-  .modal-card { background: var(--card-bg); border: 1px solid var(--border); border-radius: 12px; padding: 24px; text-align: center; max-width: 320px; width: 90%; }
-  .modal-card img { width: 200px; height: 200px; border-radius: 8px; margin-bottom: 12px; background: #fff; padding: 8px; }
-  .modal-card .btn-close { background: #2b3145; color: #fff; border: none; padding: 8px 16px; border-radius: 6px; cursor: pointer; font-weight: 600; width: 100%; }
-</style>
-</head>
-<body>
-  <div class="header">
-    <div class="title">⚡ Dual Agent Studio Remote</div>
-    <div class="header-actions">
-      <span class="lan-pill" id="lanPill" onclick="copyLanUrl()" title="Нажмите, чтобы скопировать адрес">http://...</span>
-      <button class="btn btn-reset" onclick="openQrModal()" style="padding: 6px 10px; font-size: 12px;">📱 QR-код</button>
-      <div id="statusBadge" class="status-badge">● Готов к запуску</div>
-    </div>
-  </div>
+def _get_dashboard_html() -> str:
+    """Динамически считывает актуальный HTML дашборда из remote_ui.py если файл доступен на диске."""
+    try:
+        ui_path = os.path.join(APP_DIR, "remote_ui.py")
+        if os.path.isfile(ui_path):
+            with open(ui_path, "r", encoding="utf-8") as f:
+                content = f.read()
+            m = re.search(r'HTML_DASHBOARD\s*=\s*r?"""(.*?)"""', content, re.DOTALL)
+            if m:
+                return m.group(1)
+    except Exception:
+        pass
+    from remote_ui import HTML_DASHBOARD
+    return HTML_DASHBOARD
 
-  <div class="card">
-    <div class="card-header">
-      <div class="card-title">Слоты авторизации Gemini 3.8 Flash High</div>
-      <button class="btn btn-reset" onclick="rotateSlot()" style="padding: 4px 8px; font-size: 11px;">↻ Ротация</button>
-    </div>
-    <div class="slots-grid" id="slotsGrid"></div>
-  </div>
 
-  <div class="card">
-    <div class="card-title">Этапы конвейера</div>
-    <div class="steps-row">
-      <div id="step0" class="step-box">1. Планирование<br><small>Sonnet 5.5</small></div>
-      <div id="step1" class="step-box">2. Генерация<br><small>Gemini 3.8 High</small></div>
-      <div id="step2" class="step-box">3. Тестирование (QA)<br><small>Gemini 3.8 High</small></div>
-      <div id="step3" class="step-box">4. Аудит<br><small>Opus 5.5</small></div>
-    </div>
-    <div class="controls-row">
-      <input type="text" id="goalInput" class="input-goal" placeholder="Введите задачу проекта для запуска...">
-      <button id="btnStart" class="btn btn-start" onclick="startProject()">▶ Запустить</button>
-      <button id="btnStop" class="btn btn-stop" onclick="stopProject()" disabled>⏹ Прервать</button>
-      <button id="btnNew" class="btn btn-reset" onclick="resetProject()">✨ Очистить</button>
-    </div>
-  </div>
+def _project_path(filename: str) -> str:
+    return os.path.join(_get_active_project_dir(), filename)
 
-  <div class="card">
-    <div class="tabs-nav">
-      <button id="tabBtnLogs" class="tab-btn active" onclick="switchTab('logs')">💻 Терминал & Логи</button>
-      <button id="tabBtnPlan" class="tab-btn" onclick="switchTab('plan')">📋 План проекта (plan.json)</button>
-      <button id="tabBtnQa" class="tab-btn" onclick="switchTab('qa')">🧪 Отчёт QA (Gemini 3.8)</button>
-      <button id="tabBtnReview" class="tab-btn" onclick="switchTab('review')">⚖ Отчёт Ревьюера</button>
-    </div>
 
-    <div id="tabLogs" class="terminal">Подключение к студии...</div>
-    <div id="tabPlan" class="plan-box" style="display: none;">Загрузка плана...</div>
-    <div id="tabQa" class="qa-box" style="display: none;">Загрузка отчёта QA...</div>
-    <div id="tabReview" class="review-box" style="display: none;">Загрузка отчета...</div>
-  </div>
+def _access_url(host: str, port: int) -> str:
+    return f"http://{host}:{port}/?{urlencode({'token': _ACCESS_TOKEN})}"
 
-  <div class="modal-overlay" id="qrModal" onclick="closeQrModal(event)">
-    <div class="modal-card">
-      <h3 style="margin-bottom: 8px; color: #fff;">Вход со смартфона</h3>
-      <p style="font-size: 12px; color: var(--muted); margin-bottom: 12px;">Наведите камеру телефона на QR-код (должен быть подключен к той же Wi-Fi сети):</p>
-      <img src="/qr" alt="QR Code" id="qrImg">
-      <div style="font-size: 12px; font-family: monospace; color: var(--accent); margin-bottom: 12px;" id="qrUrlText"></div>
-      <button class="btn-close" onclick="closeQrModal()">Закрыть</button>
-    </div>
-  </div>
 
-<script>
-  let isRunning = false;
-  let currentTab = 'logs';
+def get_remote_access_url(port: int = 8080) -> str:
+    """Возвращает URL с текущим ключом, не запуская сетевые службы."""
+    return state.lan_url or _access_url(get_best_lan_ip(), port)
 
-  function switchTab(tab) {
-    currentTab = tab;
-    document.getElementById('tabBtnLogs').className = 'tab-btn' + (tab === 'logs' ? ' active' : '');
-    document.getElementById('tabBtnPlan').className = 'tab-btn' + (tab === 'plan' ? ' active' : '');
-    document.getElementById('tabBtnQa').className = 'tab-btn' + (tab === 'qa' ? ' active' : '');
-    document.getElementById('tabBtnReview').className = 'tab-btn' + (tab === 'review' ? ' active' : '');
 
-    document.getElementById('tabLogs').style.display = tab === 'logs' ? 'block' : 'none';
-    document.getElementById('tabPlan').style.display = tab === 'plan' ? 'block' : 'none';
-    document.getElementById('tabQa').style.display = tab === 'qa' ? 'block' : 'none';
-    document.getElementById('tabReview').style.display = tab === 'review' ? 'block' : 'none';
-
-    if (tab === 'plan') loadPlan();
-    if (tab === 'qa') loadQa();
-    if (tab === 'review') loadReview();
-  }
-
-  async function loadPlan() {
-    try {
-      const res = await fetch('/api/plan');
-      const data = await res.json();
-      const el = document.getElementById('tabPlan');
-      if (!data.tasks || data.tasks.length === 0) {
-        el.textContent = 'План пуст. Введите цель нового проекта вверху и нажмите «Запустить».';
-        return;
-      }
-      let out = '┌─────────────────────────────────────────────────────────────\\n';
-      out += '│ АРХИТЕКТУРНЫЙ ПЛАН (Claude Sonnet 5.5 + Gemini 3.8 Flash High)\\n';
-      out += '│ Цель: ' + (data.project_goal || 'Не указана') + '\\n';
-      out += '└─────────────────────────────────────────────────────────────\\n\\n';
-      data.tasks.forEach(t => {
-        out += '┌─ Задача #' + t.id + ' [' + (t.status || 'В РАБОТЕ') + ']\\n';
-        out += '│ Целевой файл : ' + t.target_file + '\\n';
-        out += '│ Спецификация : ' + t.description + '\\n';
-        out += '└─────────────────────────────────────────────────────────────\\n\\n';
-      });
-      el.textContent = out;
-    } catch(e) {
-      document.getElementById('tabPlan').textContent = 'Ошибка загрузки плана: ' + e;
-    }
-  }
-
-  async function loadQa() {
-    try {
-      const res = await fetch('/api/qa');
-      const text = await res.text();
-      document.getElementById('tabQa').textContent = text;
-    } catch(e) {
-      document.getElementById('tabQa').textContent = 'Ошибка загрузки отчета QA: ' + e;
-    }
-  }
-
-  async function loadReview() {
-    try {
-      const res = await fetch('/api/review');
-      const text = await res.text();
-      document.getElementById('tabReview').textContent = text;
-    } catch(e) {
-      document.getElementById('tabReview').textContent = 'Ошибка загрузки отчета: ' + e;
-    }
-  }
-
-  async function pollStatus() {
-    try {
-      const res = await fetch('/api/status');
-      const data = await res.json();
-      
-      isRunning = data.is_running;
-      const badge = document.getElementById('statusBadge');
-      badge.textContent = data.status_text;
-      if (isRunning) {
-        badge.className = 'status-badge busy';
-      } else {
-        badge.className = 'status-badge';
-      }
-
-      const lanPill = document.getElementById('lanPill');
-      lanPill.textContent = data.lan_url || ('http://' + window.location.host);
-      document.getElementById('qrUrlText').textContent = data.lan_url || ('http://' + window.location.host);
-
-      document.getElementById('btnStart').disabled = isRunning;
-      document.getElementById('btnStop').disabled = !isRunning;
-
-      // Этапы
-      for (let i = 0; i < 4; i++) {
-        const el = document.getElementById('step' + i);
-        el.className = 'step-box';
-        if (i < data.active_step) el.classList.add('done');
-        else if (i === data.active_step && isRunning) el.classList.add('active');
-      }
-
-      // Слоты
-      const slotsContainer = document.getElementById('slotsGrid');
-      slotsContainer.innerHTML = '';
-      data.slots.forEach(s => {
-        const div = document.createElement('div');
-        div.className = 'slot-item' + (s.is_active ? ' active' : '');
-        div.innerHTML = `
-          <div class="slot-name">
-            <span>Слот #${s.slot}</span>
-            <span style="color: ${s.is_active ? 'var(--success)' : (s.is_saved ? 'var(--accent)' : 'var(--muted)')}">
-              [${s.is_active ? 'АКТИВЕН' : (s.is_saved ? 'ГОТОВ' : 'СВОБОДЕН')}]
-            </span>
-          </div>
-          <div class="slot-email">${s.name}</div>
-          <button class="btn-slot" ${s.is_active || !s.is_saved ? 'disabled' : ''} onclick="switchSlot(${s.slot})">
-            ${s.is_active ? '✔ Активный профиль' : (s.is_saved ? 'Выбрать этот аккаунт' : 'Свободен')}
-          </button>
-        `;
-        slotsContainer.appendChild(div);
-      });
-
-      // Логи
-      if (currentTab === 'logs') {
-        const term = document.getElementById('tabLogs');
-        term.textContent = data.logs.join('\\n');
-        term.scrollTop = term.scrollHeight;
-      }
-
-    } catch(e) {
-      console.error(e);
-    }
-  }
-
-  async function startProject() {
-    const goal = document.getElementById('goalInput').value.trim();
-    if (!goal) return alert('Введите задачу проекта');
-    await fetch('/api/start', {
-      method: 'POST',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({goal: goal})
-    });
-    pollStatus();
-  }
-
-  async function stopProject() {
-    await fetch('/api/stop', {method: 'POST'});
-    pollStatus();
-  }
-
-  async function resetProject() {
-    if (confirm('Очистить цель, текущий план и создать чистую область проекта?')) {
-      await fetch('/api/reset', {method: 'POST'});
-      document.getElementById('goalInput').value = '';
-      pollStatus();
-      if (currentTab === 'plan') loadPlan();
-      if (currentTab === 'review') loadReview();
-    }
-  }
-
-  async function switchSlot(slot) {
-    await fetch('/api/switch_slot', {
-      method: 'POST',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({slot: slot})
-    });
-    pollStatus();
-  }
-
-  async function rotateSlot() {
-    await fetch('/api/rotate_slot', {method: 'POST'});
-    pollStatus();
-  }
-
-  function copyLanUrl() {
-    const text = document.getElementById('lanPill').textContent;
-    navigator.clipboard.writeText(text).then(() => {
-      alert('Ссылка скопирована: ' + text);
-    });
-  }
-
-  function openQrModal() {
-    document.getElementById('qrModal').classList.add('open');
-  }
-
-  function closeQrModal(e) {
-    if (!e || e.target.id === 'qrModal' || e.target.className === 'btn-close') {
-      document.getElementById('qrModal').classList.remove('open');
-    }
-  }
-
-  setInterval(pollStatus, 1500);
-  pollStatus();
-</script>
-</body>
-</html>
-"""
-
-_CACHED_LAN_IP = None
+_CACHED_LAN_IP = ""
 _LAST_LAN_IP_TIME = 0.0
+
 
 def get_best_lan_ip(force_refresh: bool = False) -> str:
     global _CACHED_LAN_IP, _LAST_LAN_IP_TIME
-    now = time.time()
-    if not force_refresh and _CACHED_LAN_IP and (now - _LAST_LAN_IP_TIME < 60.0):
+    now = time.monotonic()
+    if not force_refresh and _CACHED_LAN_IP and now - _LAST_LAN_IP_TIME < 60:
         return _CACHED_LAN_IP
 
-    # 1. Точный парсинг ipconfig на Windows (находит реальный физический адаптер с шлюзом роутера)
+    # Быстрый и неблокирующий поиск активного LAN IP через сокет (0.0001 сек)
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.settimeout(0.05)
+        s.connect(("8.8.8.8", 80))
+        ip = s.getsockname()[0]
+        s.close()
+        if ip and not ip.startswith(("127.", "169.254.", "198.18.", "172.31.")):
+            _CACHED_LAN_IP = ip
+            _LAST_LAN_IP_TIME = now
+            return _CACHED_LAN_IP
+    except Exception:
+        pass
+
     if sys.platform == "win32":
         try:
-            creation_flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
-            res = subprocess.run(
+            result = subprocess.run(
                 ["ipconfig"],
                 capture_output=True,
                 text=True,
                 encoding="cp866",
-                errors="ignore",
-                creationflags=creation_flags
+                errors="replace",
+                stdin=subprocess.DEVNULL,
+                timeout=4,
+                creationflags=subprocess.CREATE_NO_WINDOW,
             )
-            blocks = res.stdout.split("\n\n")
-            candidates = []
-            for b in blocks:
-                lines = b.splitlines()
+            candidates: list[tuple[bool, str]] = []
+            for block in result.stdout.split("\n\n"):
+                lines = block.splitlines()
                 header = lines[0].lower() if lines else ""
-                # Отсекаем виртуальные адаптеры Hyper-V, WSL, VPN TUN и Bluetooth
-                if any(v in header for v in ["vethernet", "virtual", "meta", "bluetooth", "loopback", "wsl", "pseudo"]):
+                if any(value in header for value in ["vethernet", "virtual", "bluetooth", "loopback", "wsl", "pseudo"]):
                     continue
-                ip_m = re.search(r"IPv4[^\r\n:]*:\s*([\d\.]+)", b)
-                gw_m = re.search(r"(?:шлюз|gateway)[^\r\n:]*:\s*([\d\.]+)", b, re.IGNORECASE)
-                if ip_m:
-                    ip = ip_m.group(1).strip()
-                    has_gw = bool(gw_m and gw_m.group(1).strip())
-                    if ip and not ip.startswith("127.") and not ip.startswith("169.254.") and not ip.startswith("198.18.") and not ip.startswith("192.168.80."):
-                        candidates.append((has_gw, ip))
-            candidates.sort(key=lambda x: x[0], reverse=True)
+                ip_match = re.search(r"IPv4[^\r\n:]*:\s*([\d.]+)", block)
+                gateway_match = re.search(r"(?:шлюз|gateway)[^\r\n:]*:\s*([\d.]+)", block, re.IGNORECASE)
+                if not ip_match:
+                    continue
+                ip = ip_match.group(1).strip()
+                if not ip.startswith(("127.", "169.254.", "198.18.", "192.168.80.")):
+                    candidates.append((bool(gateway_match), ip))
+            candidates.sort(key=lambda item: item[0], reverse=True)
             if candidates:
                 _CACHED_LAN_IP = candidates[0][1]
                 _LAST_LAN_IP_TIME = now
                 return _CACHED_LAN_IP
-        except Exception:
+        except (OSError, subprocess.SubprocessError):
             pass
 
-    # 2. Общий fallback через socket
     try:
-        host_name = socket.gethostname()
-        for ip in socket.gethostbyname_ex(host_name)[2]:
-            if not ip.startswith("127.") and not ip.startswith("169.254.") and not ip.startswith("198.18.") and not ip.startswith("192.168.80."):
+        addresses = socket.gethostbyname_ex(socket.gethostname())[2]
+        for ip in addresses:
+            if not ip.startswith(("127.", "169.254.", "198.18.", "192.168.80.")):
                 _CACHED_LAN_IP = ip
-        _LAST_LAN_IP_TIME = now
-        return ip
-    except Exception:
+                _LAST_LAN_IP_TIME = now
+                return ip
+    except OSError:
         pass
+
     _CACHED_LAN_IP = "127.0.0.1"
     _LAST_LAN_IP_TIME = now
-    return "127.0.0.1"
+    return _CACHED_LAN_IP
+
+
+def _terminate_process_tree(process: subprocess.Popen[str]) -> None:
+    if process is None or process.poll() is not None:
+        return
+    try:
+        if sys.platform == "win32":
+            subprocess.run(
+                ["taskkill", "/PID", str(process.pid), "/T", "/F"],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                timeout=10,
+                creationflags=subprocess.CREATE_NO_WINDOW,
+            )
+        else:
+            process.terminate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+    except (OSError, subprocess.SubprocessError):
+        pass
+
 
 class RemoteState:
     def __init__(self):
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
         self.is_running = False
         self.status_text = "● Готов к запуску"
         self.active_step = -1
         self.lan_url = ""
         self.logs = [
-            "─────────────────────────────────────────────────────────────",
-            "⚡ Dual Agent Studio Remote Server",
-            "   • Архитектор  : Claude Sonnet 5.5",
-            "   • Воркер      : Gemini 3.8 Flash High",
-            "   • Тестировщик : Gemini 3.8 Flash High (QA & Unittest)",
-            "   • Ревьюер     : Claude Opus 5.5",
-            "ℹ Введите цель проекта в поле выше и нажмите «Запустить».",
-            "─────────────────────────────────────────────────────────────"
+            "Dual Agent Studio Remote",
+            "Планирование → реализация → unittest → аудит",
+            "Опишите задачу и нажмите «Запустить».",
         ]
         self.current_process = None
+        self.run_id = 0
+        self.stop_requested = False
+        self.architect = DEFAULT_ARCHITECT_MODEL
+        self.worker = DEFAULT_WORKER_MODEL
+        self.reviewer = DEFAULT_REVIEWER_MODEL
+        self.started_at: float | None = None
+        self.step_started_at: float | None = None
+        self.finished_elapsed: int | None = None
+        self.finished_elapsed_ms: int | None = None
+        self.step_durations: dict[int, int] = {}
+        self.progress_text: str = ""
 
-    def add_log(self, line: str):
+    def set_progress(self, text: str) -> None:
+        cleaned = (text or "").strip().lstrip("\r")
+        if cleaned.startswith("[PROGRESS]"):
+            cleaned = cleaned[len("[PROGRESS]"):].strip()
         with self.lock:
-            cleaned = line.strip()
-            if not cleaned or any(k in cleaned for k in ["[PHASE:", "[TASK_START:", "[TASK_DONE:"]):
-                return
-            if cleaned.startswith("[+]"): cleaned = "✔ " + cleaned[3:].strip()
-            elif cleaned.startswith("[-]"): cleaned = "✖ " + cleaned[3:].strip()
-            elif cleaned.startswith("[*]"): cleaned = "ℹ " + cleaned[3:].strip()
-            elif cleaned.startswith("[!]"): cleaned = "⚠ " + cleaned[3:].strip()
+            self.progress_text = cleaned
+
+    def begin_external_run(
+        self,
+        status_text: str = "● Конвейер выполняется",
+        architect: str | None = None,
+        worker: str | None = None,
+        reviewer: str | None = None,
+        process=None,
+    ) -> None:
+        now = time.time()
+        with self.lock:
+            self.is_running = True
+            self.stop_requested = False
+            self.active_step = 0
+            self.status_text = status_text
+            if architect:
+                self.architect = architect
+            if worker:
+                self.worker = worker
+            if reviewer:
+                self.reviewer = reviewer
+            self.current_process = process
+            self.started_at = now
+            self.step_started_at = now
+            self.finished_elapsed = None
+            self.finished_elapsed_ms = None
+            self.step_durations = {}
+            self.progress_text = ""
+
+    def update_phase(self, active_step: int, status_text: str = "") -> None:
+        now = time.time()
+        with self.lock:
+            if active_step != self.active_step:
+                if self.active_step in (0, 1, 2, 3) and self.step_started_at is not None:
+                    self.step_durations[self.active_step] = int(max(0, now - self.step_started_at))
+                self.step_started_at = now
+                self.progress_text = ""
+            elif self.step_started_at is None:
+                self.step_started_at = now
+            self.active_step = active_step
+            if status_text:
+                self.status_text = status_text
+
+    def finish_run(self, status_text: str, active_step: int | None = None) -> None:
+        now = time.time()
+        with self.lock:
+            if self.is_running or self.finished_elapsed is None:
+                if self.started_at is not None:
+                    elapsed_float = max(0.0, now - self.started_at)
+                    self.finished_elapsed = int(elapsed_float)
+                    self.finished_elapsed_ms = int(elapsed_float * 1000)
+                if self.active_step in (0, 1, 2, 3) and self.step_started_at is not None:
+                    self.step_durations[self.active_step] = int(max(0, now - self.step_started_at))
+            self.is_running = False
+            self.current_process = None
+            self.progress_text = ""
+            if active_step is not None:
+                self.active_step = active_step
+            if status_text:
+                self.status_text = status_text
+
+    def add_log(self, line: str) -> None:
+        cleaned = line.strip()
+        if not cleaned:
+            return
+        if cleaned.lstrip("\r").startswith("[PROGRESS]"):
+            self.set_progress(cleaned)
+            return
+        if any(marker in cleaned for marker in ["[PHASE:", "[TASK_START:", "[TASK_DONE:"]):
+            return
+        with self.lock:
             self.logs.append(cleaned)
             if len(self.logs) > 300:
-                self.logs.pop(0)
+                del self.logs[:-300]
 
-    def reset(self):
+    def begin_run(
+        self,
+        architect: str = DEFAULT_ARCHITECT_MODEL,
+        worker: str = DEFAULT_WORKER_MODEL,
+        reviewer: str = DEFAULT_REVIEWER_MODEL,
+    ) -> int | None:
+        now = time.time()
+        with self.lock:
+            if self.is_running:
+                return None
+            self.run_id += 1
+            self.is_running = True
+            self.stop_requested = False
+            self.architect = architect
+            self.worker = worker
+            self.reviewer = reviewer
+            self.status_text = "● Конвейер выполняется"
+            self.active_step = 0
+            self.started_at = now
+            self.step_started_at = now
+            self.finished_elapsed = None
+            self.finished_elapsed_ms = None
+            self.step_durations = {}
+            self.progress_text = ""
+            return self.run_id
+
+    def reset(self) -> None:
         with self.lock:
             self.active_step = -1
             self.is_running = False
+            self.stop_requested = False
             self.status_text = "● Готов к запуску"
-            self.logs = [
-                "─────────────────────────────────────────────────────────────",
-                "⚡ Новая рабочая область создана",
-                "ℹ Введите цель проекта в поле выше и нажмите «Запустить».",
-                "─────────────────────────────────────────────────────────────"
-            ]
+            self.started_at = None
+            self.step_started_at = None
+            self.finished_elapsed = None
+            self.finished_elapsed_ms = None
+            self.step_durations = {}
+            self.progress_text = ""
+            self.logs = ["Новая рабочая область", "Опишите задачу и нажмите «Запустить»."]
+
+    def snapshot(self) -> dict:
+        now = time.time()
+        with self.lock:
+            if self.is_running and self.started_at is not None:
+                elapsed_float = max(0.0, now - self.started_at)
+                elapsed_seconds = int(elapsed_float)
+                elapsed_ms = int(elapsed_float * 1000)
+            elif self.finished_elapsed is not None:
+                elapsed_seconds = self.finished_elapsed
+                elapsed_ms = self.finished_elapsed_ms if self.finished_elapsed_ms is not None else self.finished_elapsed * 1000
+            else:
+                elapsed_seconds = 0
+                elapsed_ms = 0
+
+            if self.is_running and self.step_started_at is not None:
+                step_float = max(0.0, now - self.step_started_at)
+                step_elapsed_seconds = int(step_float)
+                step_elapsed_ms = int(step_float * 1000)
+            else:
+                step_elapsed_seconds = 0
+                step_elapsed_ms = 0
+
+            return {
+                "is_running": self.is_running,
+                "status_text": self.status_text,
+                "active_step": self.active_step,
+                "elapsed_seconds": elapsed_seconds,
+                "elapsed_ms": elapsed_ms,
+                "step_elapsed_seconds": step_elapsed_seconds,
+                "step_elapsed_ms": step_elapsed_ms,
+                "step_durations": {str(k): v for k, v in self.step_durations.items()},
+                "progress_text": self.progress_text,
+                "lan_url": self.lan_url,
+                "models": {
+                    "architect": self.architect,
+                    "worker": self.worker,
+                    "reviewer": self.reviewer,
+                },
+                "slots": get_account_status(),
+                "logs": list(self.logs),
+                "current_project_dir": _get_active_project_dir(),
+                "recent_projects": _get_recent_projects(),
+                "chat_names": _get_chat_names(),
+            }
+
 
 state = RemoteState()
+_server_instance = None
+_server_thread = None
+_server_port = 8080
+
 
 class RemoteHandler(BaseHTTPRequestHandler):
+    server_version = "DualAgentStudio"
+    sys_version = ""
+
     def handle(self):
         try:
             super().handle()
         except (ConnectionResetError, BrokenPipeError, ConnectionAbortedError):
             pass
 
+    def _security_headers(self) -> None:
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header(
+            "Content-Security-Policy",
+            "default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self' data:",
+        )
+
+    def _send_bytes(
+        self,
+        status: int,
+        content_type: str,
+        payload: bytes,
+        cache: bool = False,
+        extra_headers: list[tuple[str, str]] | None = None,
+    ) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(payload)))
+        self.send_header("Cache-Control", "max-age=3600" if cache else "no-store")
+        if extra_headers:
+            for name, value in extra_headers:
+                self.send_header(name, value)
+        self._security_headers()
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def _send_text(
+        self,
+        status: int,
+        text: str,
+        content_type: str = "text/plain; charset=utf-8",
+        extra_headers: list[tuple[str, str]] | None = None,
+    ) -> None:
+        self._send_bytes(status, content_type, text.encode("utf-8"), extra_headers=extra_headers)
+
+    def _send_json(
+        self,
+        status: int,
+        data: dict,
+        extra_headers: list[tuple[str, str]] | None = None,
+    ) -> None:
+        self._send_text(status, json.dumps(data, ensure_ascii=False), "application/json; charset=utf-8", extra_headers=extra_headers)
+
+    @staticmethod
+    def _is_valid_token(supplied: str) -> bool:
+        if not supplied:
+            return False
+        if hmac.compare_digest(supplied, _ACCESS_TOKEN):
+            return True
+        info_path = os.path.join(os.path.expanduser("~/.gemini"), "remote_access_info.json")
+        if os.path.isfile(info_path):
+            try:
+                with open(info_path, "r", encoding="utf-8") as f:
+                    saved = json.load(f)
+                valid_tok = saved.get("token", "")
+                if valid_tok and hmac.compare_digest(supplied, valid_tok):
+                    return True
+            except Exception:
+                pass
+        return False
+
+    def _extract_cookie_token(self) -> str:
+        raw_cookie = self.headers.get("Cookie", "")
+        if not raw_cookie:
+            return ""
+        try:
+            cookie = SimpleCookie()
+            cookie.load(raw_cookie)
+            morsel = cookie.get(_AUTH_COOKIE_NAME)
+            return morsel.value if morsel is not None else ""
+        except Exception:
+            return ""
+
+    def _auth_cookie_header(self, token_value: str) -> list[tuple[str, str]]:
+        return [(
+            "Set-Cookie",
+            f"{_AUTH_COOKIE_NAME}={token_value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000",
+        )]
+
+    def _authorized(self, url) -> bool:
+        candidates = [
+            self.headers.get("X-Access-Token", "").strip(),
+            parse_qs(url.query).get("token", [""])[0].strip(),
+            self._extract_cookie_token().strip(),
+        ]
+        return any(self._is_valid_token(cand) for cand in candidates if cand)
+
+    def _require_auth(self, url) -> bool:
+        if self._authorized(url):
+            return True
+        self._send_json(401, {"error": "Неверный или отсутствующий ключ доступа"})
+        return False
+
     def do_GET(self):
         url = urlparse(self.path)
-        if url.path == "/" or url.path == "/index.html":
-            self.send_response(200)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.end_headers()
-            self.wfile.write(HTML_DASHBOARD.encode("utf-8"))
+        if url.path in ("/", "/index.html"):
+            query_token = parse_qs(url.query).get("token", [""])[0].strip()
+            extra = self._auth_cookie_header(query_token) if self._is_valid_token(query_token) else None
+            self._send_text(200, _get_dashboard_html(), "text/html; charset=utf-8", extra_headers=extra)
+            return
+        if url.path == "/favicon.ico":
+            self._send_bytes(204, "image/x-icon", b"", cache=True)
+            return
+        if not self._require_auth(url):
+            return
 
-        elif url.path == "/api/status":
-            slots = get_account_status()
-            with state.lock:
-                data = {
-                    "is_running": state.is_running,
-                    "status_text": state.status_text,
-                    "active_step": state.active_step,
-                    "lan_url": state.lan_url,
-                    "slots": slots,
-                    "logs": list(state.logs)
-                }
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.end_headers()
-            self.wfile.write(json.dumps(data, ensure_ascii=False).encode("utf-8"))
-
+        if url.path == "/api/status":
+            self._send_json(200, state.snapshot())
+        elif url.path == "/api/projects":
+            self._send_json(200, {
+                "current_project_dir": _get_active_project_dir(),
+                "recent_projects": _get_recent_projects(),
+                "chat_names": _get_chat_names(),
+            })
         elif url.path == "/api/plan":
             plan_data = {"project_goal": "", "tasks": []}
-            if os.path.exists("plan.json"):
-                try:
-                    with open("plan.json", "r", encoding="utf-8") as f:
-                        plan_data = json.load(f)
-                except Exception:
-                    pass
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.end_headers()
-            self.wfile.write(json.dumps(plan_data, ensure_ascii=False).encode("utf-8"))
-
-        elif url.path == "/api/qa":
-            report_text = "Отчёт QA ещё не сформирован."
-            if os.path.exists("qa_report.txt"):
-                try:
-                    with open("qa_report.txt", "r", encoding="utf-8") as f:
-                        report_text = f.read()
-                except Exception:
-                    pass
-            self.send_response(200)
-            self.send_header("Content-Type", "text/plain; charset=utf-8")
-            self.end_headers()
-            self.wfile.write(report_text.encode("utf-8"))
-
-        elif url.path == "/api/review":
-            report_text = "Отчёт ревьюера ещё не сформирован."
-            if os.path.exists("review_report.txt"):
-                try:
-                    with open("review_report.txt", "r", encoding="utf-8") as f:
-                        report_text = f.read()
-                except Exception:
-                    pass
-            self.send_response(200)
-            self.send_header("Content-Type", "text/plain; charset=utf-8")
-            self.end_headers()
-            self.wfile.write(report_text.encode("utf-8"))
-
-        elif url.path == "/qr":
             try:
-                import qrcode
-                target_url = state.lan_url or f"http://{get_best_lan_ip()}:8080"
-                qr = qrcode.QRCode(box_size=8, border=2)
-                qr.add_data(target_url)
-                qr.make(fit=True)
-                img = qr.make_image(fill_color="black", back_color="white")
-                buf = io.BytesIO()
-                img.save(buf, format="PNG")
-                png_bytes = buf.getvalue()
-
-                self.send_response(200)
-                self.send_header("Content-Type", "image/png")
-                self.send_header("Content-Length", str(len(png_bytes)))
-                self.end_headers()
-                self.wfile.write(png_bytes)
-            except Exception as e:
-                self.send_response(500)
-                self.end_headers()
-                self.wfile.write(str(e).encode("utf-8"))
-
+                with open(_project_path("plan.json"), "r", encoding="utf-8") as plan_file:
+                    loaded = json.load(plan_file)
+                if isinstance(loaded, dict):
+                    plan_data = loaded
+            except FileNotFoundError:
+                pass
+            except (OSError, UnicodeError, json.JSONDecodeError):
+                self._send_json(500, {"error": "Файл плана повреждён или недоступен"})
+                return
+            self._send_json(200, plan_data)
+        elif url.path in ("/api/qa", "/api/review"):
+            filename = "qa_report.txt" if url.path == "/api/qa" else "review_report.txt"
+            try:
+                with open(_project_path(filename), "r", encoding="utf-8") as report_file:
+                    report = report_file.read()
+            except FileNotFoundError:
+                report = "Отчёт ещё не сформирован."
+            except OSError as exc:
+                self._send_json(500, {"error": f"Не удалось прочитать отчёт: {exc}"})
+                return
+            self._send_text(200, report)
+        elif url.path == "/qr":
+            self._serve_qr()
         else:
-            self.send_response(404)
-            self.end_headers()
+            self._send_json(404, {"error": "Ресурс не найден"})
+
+    def _serve_qr(self) -> None:
+        try:
+            import qrcode
+
+            target_url = state.lan_url or _access_url(get_best_lan_ip(), _server_port)
+            qr = qrcode.QRCode(box_size=8, border=2)
+            qr.add_data(target_url)
+            qr.make(fit=True)
+            image = qr.make_image(fill_color="black", back_color="white")
+            with io.BytesIO() as buffer:
+                image.save(buffer, format="PNG")
+                payload = buffer.getvalue()
+            self._send_bytes(200, "image/png", payload)
+        except Exception as exc:
+            self._send_json(500, {"error": f"Не удалось создать QR-код: {exc}"})
 
     def do_POST(self):
         url = urlparse(self.path)
-        content_len = int(self.headers.get("Content-Length", 0))
-        body = self.rfile.read(content_len).decode("utf-8") if content_len > 0 else "{}"
+        if url.path != "/api/auth" and not self._require_auth(url):
+            return
         try:
-            req_data = json.loads(body)
-        except Exception:
-            req_data = {}
+            content_length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            self._send_json(400, {"error": "Некорректный Content-Length"})
+            return
+        if content_length < 0 or content_length > _MAX_REQUEST_BYTES:
+            self._send_json(413, {"error": "Запрос слишком большой"})
+            return
+        try:
+            raw_body = self.rfile.read(content_length) if content_length else b"{}"
+            request_data = json.loads(raw_body.decode("utf-8"))
+            if not isinstance(request_data, dict):
+                raise ValueError
+        except (UnicodeError, json.JSONDecodeError, ValueError):
+            self._send_json(400, {"error": "Требуется корректный JSON-объект"})
+            return
+
+        if url.path == "/api/auth":
+            supplied = str(request_data.get("token") or self.headers.get("X-Access-Token") or "").strip()
+            if not self._is_valid_token(supplied):
+                self._send_json(401, {"error": "Неверный ключ доступа"})
+                return
+            self._send_json(200, {"status": "ok"}, extra_headers=self._auth_cookie_header(supplied))
+            return
 
         if url.path == "/api/start":
-            goal = req_data.get("goal", "").strip()
-            if not goal:
-                self.send_response(400)
-                self.end_headers()
+            goal = request_data.get("goal", "")
+            if not isinstance(goal, str) or not goal.strip():
+                self._send_json(400, {"error": "Введите непустую цель проекта"})
                 return
-
-            with state.lock:
-                if state.is_running:
-                    self.send_response(409)
-                    self.end_headers()
-                    return
-                state.is_running = True
-                state.status_text = "● Конвейер выполняется..."
-                state.active_step = 0
-
-            threading.Thread(target=self._run_pipeline_thread, args=(goal,), daemon=True).start()
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.end_headers()
-            self.wfile.write(b'{"status": "started"}')
-
+            if len(goal) > _MAX_GOAL_CHARS:
+                self._send_json(400, {"error": f"Цель проекта слишком длинная (максимум {_MAX_GOAL_CHARS} символов)"})
+                return
+            arch = str(request_data.get("architect", DEFAULT_ARCHITECT_MODEL)).strip()
+            work = str(request_data.get("worker", DEFAULT_WORKER_MODEL)).strip()
+            rev = str(request_data.get("reviewer", DEFAULT_REVIEWER_MODEL)).strip()
+            if arch not in _ALLOWED_ARCHITECT_MODELS:
+                arch = DEFAULT_ARCHITECT_MODEL
+            if work not in _ALLOWED_WORKER_MODELS:
+                work = DEFAULT_WORKER_MODEL
+            if rev not in _ALLOWED_ARCHITECT_MODELS:
+                rev = DEFAULT_REVIEWER_MODEL
+            run_id = state.begin_run(architect=arch, worker=work, reviewer=rev)
+            if run_id is None:
+                self._send_json(409, {"error": "Конвейер уже выполняется"})
+                return
+            threading.Thread(
+                target=self._run_pipeline_thread,
+                args=(goal.strip(), run_id, arch, work, rev),
+                daemon=True,
+                name=f"remote-pipeline-{run_id}",
+            ).start()
+            self._send_json(202, {"status": "started", "run_id": run_id})
+        elif url.path == "/api/refresh_quotas":
+            live = fetch_live_antigravity_quota(force=True)
+            self._send_json(200, {"live": live, "slots": get_account_status()})
         elif url.path == "/api/stop":
             with state.lock:
-                if state.current_process and state.current_process.poll() is None:
-                    try:
-                        if sys.platform == "win32":
-                            subprocess.run(["taskkill", "/PID", str(state.current_process.pid), "/T", "/F"], capture_output=True)
-                        else:
-                            state.current_process.kill()
-                    except Exception:
-                        pass
-                state.is_running = False
-                state.status_text = "● Остановлено пользователем"
-            self.send_response(200)
-            self.end_headers()
-
+                process = state.current_process
+                state.stop_requested = True
+                state.status_text = "● Остановка конвейера"
+            if process is not None:
+                _terminate_process_tree(process)
+            try:
+                switch_to_pro_slot()
+            except Exception:
+                pass
+            state.finish_run("● Остановлено пользователем")
+            self._send_json(200, {"status": "stopped"})
         elif url.path == "/api/reset":
-            with open("plan.json", "w", encoding="utf-8") as f:
-                json.dump({"project_goal": "", "tasks": []}, f, indent=2)
-            with open("qa_report.txt", "w", encoding="utf-8") as f:
-                f.write("Тестировщик : Ожидание запуска\nВердикт     : ОЖИДАНИЕ ЗАПУСКА\n────────────────────────────────────────────────────────────\nОтчёт QA ещё не сформирован. После генерации кода тестировщик Gemini 3.8 Flash High запустит unittest и проведёт анализ покрытия.\n")
-            with open("review_report.txt", "w", encoding="utf-8") as f:
-                f.write("Ревьюер : Ожидание запуска\nВердикт : ОЖИДАНИЕ ЗАПУСКА\n────────────────────────────────────────────────────────────\nОтчёт ревьюера ещё не сформирован.\n")
-            state.reset()
-            self.send_response(200)
-            self.end_headers()
-
-        elif url.path == "/api/switch_slot":
-            slot = int(req_data.get("slot", 1))
-            switch_account(slot)
-            state.add_log(f"✔ Активный слот переключен на #{slot}")
-            self.send_response(200)
-            self.end_headers()
-
-        elif url.path == "/api/rotate_slot":
-            from account_manager import rotate_to_next_account
-            new_slot = rotate_to_next_account()
-            state.add_log(f"↻ Выполнена ротация слотов: активен Слот #{new_slot}")
-            self.send_response(200)
-            self.end_headers()
-
-        else:
-            self.send_response(404)
-            self.end_headers()
-
-    def _run_pipeline_thread(self, goal: str):
-        state.add_log(f"🚀 Запуск удаленного конвейера: '{goal}'")
-        cmd = [get_python_interpreter(), os.path.join(APP_DIR, "orchestrator.py"), goal, "--architect", "auto", "--qa", "gemini", "--reviewer", "auto"]
-        try:
-            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", cwd=APP_DIR)
             with state.lock:
-                state.current_process = proc
+                if state.is_running:
+                    self._send_json(409, {"error": "Сначала остановите конвейер"})
+                    return
+            self._reset_project_files()
+            state.reset()
+            self._send_json(200, {"status": "reset"})
+        elif url.path == "/api/switch_slot":
+            with state.lock:
+                if state.is_running:
+                    self._send_json(409, {"error": "Нельзя менять аккаунт вручную во время конвейера"})
+                    return
+            slot = request_data.get("slot")
+            if isinstance(slot, bool) or not isinstance(slot, int) or slot not in (1, 2, 3, 4):
+                self._send_json(400, {"error": "Слот должен быть целым числом от 1 до 4"})
+                return
+            if not switch_account(slot):
+                self._send_json(409, {"error": "Слот недоступен или не авторизован"})
+                return
+            email = get_current_email()
+            label = f"#{slot} ({email})" if email else f"#{slot}"
+            state.add_log(f"✔ Активный слот переключён на {label}")
+            self._send_json(200, {"status": "switched", "slot": slot, "email": email})
+        elif url.path == "/api/rotate_slot":
+            with state.lock:
+                if state.is_running:
+                    self._send_json(409, {"error": "Нельзя менять аккаунт вручную во время конвейера"})
+                    return
+            new_slot = cycle_next_account()
+            if new_slot is None:
+                self._send_json(409, {"error": "Нет доступных авторизованных слотов"})
+                return
+            email = get_current_email()
+            label = f"#{new_slot} ({email})" if email else f"#{new_slot}"
+            state.add_log(f"↻ Выполнено переключение на слот {label}")
+            self._send_json(200, {"status": "rotated", "slot": new_slot, "email": email})
+        elif url.path == "/api/switch_project":
+            with state.lock:
+                if state.is_running:
+                    self._send_json(409, {"error": "Нельзя переключать проект во время выполнения конвейера"})
+                    return
+            target_dir = request_data.get("project_dir", "")
+            if not isinstance(target_dir, str) or not target_dir.strip():
+                self._send_json(400, {"error": "Укажите путь к папке проекта"})
+                return
+            abs_target = os.path.abspath(target_dir.strip())
+            if not os.path.isdir(abs_target):
+                self._send_json(404, {"error": f"Папка не найдена: {abs_target}"})
+                return
+            cfg_path = os.path.join(os.path.expanduser("~/.gemini"), "dual_agent_projects.json")
+            recents = []
+            try:
+                data = {}
+                if os.path.isfile(cfg_path):
+                    with open(cfg_path, "r", encoding="utf-8") as f:
+                        data = json.load(f)
+                data["current_project_dir"] = abs_target
+                recents = data.get("recent_projects", [])
+                if not isinstance(recents, list):
+                    recents = []
+                recents = [os.path.abspath(p) for p in recents if isinstance(p, str) and os.path.isdir(p)]
+                if abs_target in recents:
+                    recents.remove(abs_target)
+                recents.insert(0, abs_target)
+                data["recent_projects"] = recents[:15]
+                os.makedirs(os.path.dirname(cfg_path), exist_ok=True)
+                with open(cfg_path, "w", encoding="utf-8") as f:
+                    json.dump(data, f, ensure_ascii=False, indent=2)
+            except Exception as exc:
+                self._send_json(500, {"error": f"Не удалось обновить конфигурацию проектов: {exc}"})
+                return
+            state.add_log(f"✔ Активный проект переключён на: '{abs_target}'")
+            self._send_json(200, {
+                "status": "switched",
+                "current_project_dir": abs_target,
+                "recent_projects": recents[:15],
+            })
+        elif url.path == "/api/rename_chat":
+            target_dir = request_data.get("project_dir") or _get_active_project_dir()
+            new_title = (request_data.get("new_title") or request_data.get("goal") or "").strip()
+            if not new_title:
+                self._send_json(400, {"error": "Укажите новое название чата"})
+                return
+            abs_target = os.path.abspath(target_dir.strip())
+            if not os.path.isdir(abs_target):
+                self._send_json(404, {"error": f"Папка не найдена: {abs_target}"})
+                return
 
-            for line in proc.stdout:
+            plan_path = os.path.join(abs_target, "plan.json")
+            try:
+                plan_data = {"project_goal": new_title, "tasks": []}
+                if os.path.isfile(plan_path):
+                    with open(plan_path, "r", encoding="utf-8") as f:
+                        loaded = json.load(f)
+                        if isinstance(loaded, dict):
+                            loaded["project_goal"] = new_title
+                            plan_data = loaded
+                with open(plan_path, "w", encoding="utf-8") as f:
+                    json.dump(plan_data, f, indent=2, ensure_ascii=False)
+            except Exception as exc:
+                self._send_json(500, {"error": f"Ошибка обновления plan.json: {exc}"})
+                return
+
+            cfg_path = os.path.join(os.path.expanduser("~/.gemini"), "dual_agent_projects.json")
+            try:
+                data = {}
+                if os.path.isfile(cfg_path):
+                    with open(cfg_path, "r", encoding="utf-8") as f:
+                        data = json.load(f)
+                chat_names = data.get("chat_names", {})
+                if not isinstance(chat_names, dict):
+                    chat_names = {}
+                chat_names[abs_target] = new_title
+                data["chat_names"] = chat_names
+                os.makedirs(os.path.dirname(cfg_path), exist_ok=True)
+                with open(cfg_path, "w", encoding="utf-8") as f:
+                    json.dump(data, f, ensure_ascii=False, indent=2)
+            except Exception:
+                pass
+
+            state.add_log(f"✔ Название чата для «{os.path.basename(abs_target)}» изменено на: «{new_title}»")
+            self._send_json(200, {
+                "status": "ok",
+                "project_dir": abs_target,
+                "new_title": new_title,
+                "chat_names": _get_chat_names(),
+            })
+        else:
+            self._send_json(404, {"error": "Ресурс не найден"})
+
+    @staticmethod
+    def _reset_project_files() -> None:
+        with open(_project_path("plan.json"), "w", encoding="utf-8") as plan_file:
+            json.dump({"project_goal": "", "tasks": []}, plan_file, ensure_ascii=False, indent=2)
+        with open(_project_path("qa_report.txt"), "w", encoding="utf-8") as qa_file:
+            qa_file.write("QA: ожидание запуска\nВердикт: ОЖИДАНИЕ ЗАПУСКА\n")
+        with open(_project_path("review_report.txt"), "w", encoding="utf-8") as review_file:
+            review_file.write("Аудит: ожидание запуска\nВердикт: ОЖИДАНИЕ ЗАПУСКА\n")
+
+    def _run_pipeline_thread(
+        self,
+        goal: str,
+        run_id: int,
+        architect: str = DEFAULT_ARCHITECT_MODEL,
+        worker: str = DEFAULT_WORKER_MODEL,
+        reviewer: str = DEFAULT_REVIEWER_MODEL,
+    ) -> None:
+        state.add_log(f"Запуск удалённого конвейера: {goal[:200]}..." if len(goal) > 200 else f"Запуск удалённого конвейера: {goal}")
+        state.add_log(f"Роли: Архитектор={architect} | Воркер={worker} | Ревьюер={reviewer}")
+        project_dir = _get_active_project_dir()
+        orch_script = os.path.join(APP_DIR, "orchestrator.py")
+
+        goal_file = None
+        if len(goal) > 1000:
+            try:
+                goal_file = os.path.join(project_dir, ".dual_agent_goal.tmp")
+                with open(goal_file, "w", encoding="utf-8") as gf:
+                    gf.write(goal)
+            except Exception:
+                goal_file = None
+
+        if os.path.exists(orch_script):
+            if goal_file:
+                command = [get_python_interpreter(), "-u", orch_script, "--goal-file", goal_file]
+            else:
+                command = [get_python_interpreter(), "-u", orch_script, goal]
+        elif getattr(sys, "frozen", False):
+            if goal_file:
+                command = [sys.executable, "--pipeline", "--goal-file", goal_file]
+            else:
+                command = [sys.executable, "--pipeline", goal]
+        else:
+            if goal_file:
+                command = [get_python_interpreter(), "-u", orch_script, "--goal-file", goal_file]
+            else:
+                command = [get_python_interpreter(), "-u", orch_script, goal]
+        command.extend([
+            "--architect", architect,
+            "--worker", worker,
+            "--qa", "gemini",
+            "--reviewer", reviewer,
+            "--project-dir", project_dir,
+            "--protect-kimi-quota",
+        ])
+        process = None
+        pipe_env = os.environ.copy()
+        pipe_env["PYTHONIOENCODING"] = "utf-8"
+        pipe_env["PYTHONUTF8"] = "1"
+        pipe_env["NODE_NO_WARNINGS"] = "1"
+        try:
+            process = subprocess.Popen(
+                command,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                stdin=subprocess.DEVNULL,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                env=pipe_env,
+                cwd=project_dir,
+                creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
+            )
+            with state.lock:
+                if run_id != state.run_id:
+                    _terminate_process_tree(process)
+                    return
+                state.current_process = process
+
+            stdout_stream = process.stdout
+            line_iter = iter(stdout_stream.readline, "") if hasattr(stdout_stream, "readline") else iter(stdout_stream)
+            for line in line_iter:
                 clean = line.rstrip()
-                if "[PHASE:PLANNING]" in clean:
-                    with state.lock: state.active_step = 0
-                elif "[PHASE:GENERATION]" in clean:
-                    with state.lock: state.active_step = 1
-                elif "[PHASE:QA]" in clean:
-                    with state.lock: state.active_step = 2
-                elif "[PHASE:REVIEW]" in clean:
-                    with state.lock: state.active_step = 3
-                elif "[PHASE:COMPLETE:APPROVED]" in clean:
-                    with state.lock:
-                        state.active_step = 4
-                        state.status_text = "● Проект успешно принят!"
-                elif "[PHASE:COMPLETE:REJECTED]" in clean:
-                    with state.lock:
-                        state.active_step = 3
-                        state.status_text = "● Отклонено ревьюером"
-
+                with state.lock:
+                    if run_id != state.run_id:
+                        break
+                    if "[PHASE:PLANNING:FAILED]" in clean:
+                        state.update_phase(0, "✖ Ошибка планирования")
+                    elif "[PHASE:PLANNING]" in clean:
+                        state.update_phase(0, "● Планирование архитектуры")
+                    elif "[PHASE:GENERATION:FAILED]" in clean:
+                        state.update_phase(1, "✖ Ошибка реализации")
+                    elif "[PHASE:GENERATION]" in clean:
+                        state.update_phase(1, "● Реализация кода")
+                    elif "[PHASE:QA:FAILED]" in clean:
+                        state.update_phase(2, "✖ Автотесты не пройдены")
+                    elif "[PHASE:QA]" in clean:
+                        state.update_phase(2, "● Запуск автотестов")
+                    elif "[PHASE:REVIEW:FAILED]" in clean:
+                        state.update_phase(3, "✖ Замечания аудита")
+                    elif "[PHASE:REVIEW]" in clean:
+                        state.update_phase(3, "● Независимый аудит кода")
+                    elif "[PHASE:COMPLETE:APPROVED]" in clean:
+                        state.finish_run("● Проект принят", active_step=4)
+                    elif "[PHASE:COMPLETE:REJECTED]" in clean:
+                        state.finish_run("● Требуется доработка")
                 state.add_log(clean)
 
-            proc.wait()
-            success = (proc.returncode == 0)
+            return_code = process.wait()
             with state.lock:
-                state.is_running = False
-                state.status_text = "● Готов к запуску" if success else "● Ошибка конвейера"
-        except Exception as e:
-            state.add_log(f"✖ Ошибка выполнения конвейера: {e}")
+                if run_id == state.run_id:
+                    if state.stop_requested:
+                        state.finish_run("● Остановлено пользователем")
+                    elif return_code == 0:
+                        state.finish_run("● Проект принят", active_step=4)
+                    else:
+                        state.finish_run("● Завершено с ошибками")
+        except Exception as exc:
+            state.add_log(f"Ошибка выполнения конвейера: {exc}")
             with state.lock:
-                state.is_running = False
-                state.status_text = "● Ошибка"
+                if run_id == state.run_id:
+                    state.finish_run("● Ошибка конвейера")
         finally:
+            try:
+                switch_to_pro_slot()
+            except Exception:
+                pass
+            if goal_file and os.path.isfile(goal_file):
+                try:
+                    os.remove(goal_file)
+                except Exception:
+                    pass
+            if process is not None and process.stdout is not None:
+                process.stdout.close()
             with state.lock:
-                state.current_process = None
+                if run_id == state.run_id:
+                    state.current_process = None
+                    state.is_running = False
 
-    def log_message(self, format, *args):
-        # Подавляем спам запросов polling в стандартный вывод консоли
+    def log_message(self, _format, *args):
         return
 
-_server_instance = None
-_server_thread = None
+
+class StudioHttpServer(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
 
 def start_remote_server(port: int = 8080) -> str:
-    global _server_instance, _server_thread
-    best_ip = get_best_lan_ip()
-    target_url = f"http://{best_ip}:{port}"
-
+    global _server_instance, _server_thread, _server_port
+    try:
+        start_live_quota_polling()
+    except Exception:
+        pass
     if _server_instance is not None:
-        state.lan_url = target_url
-        return target_url
+        return state.lan_url
 
     try:
-        _server_instance = ThreadingHTTPServer(("0.0.0.0", port), RemoteHandler)
-        _server_thread = threading.Thread(target=_server_instance.serve_forever, daemon=True)
-        _server_thread.start()
-        state.lan_url = target_url
-        print(f"✔ Удаленный доступ запущен: {target_url} (локально: http://localhost:{port})")
-        return target_url
-    except Exception as e:
-        print(f"✖ Не удалось запустить сервер удаленного доступа: {e}")
+        server = StudioHttpServer(("0.0.0.0", port), RemoteHandler)
+    except OSError as exc:
+        print(f"Не удалось запустить веб-пульт: {exc}")
         return ""
 
-def stop_remote_server():
+    _server_instance = server
+    _server_port = server.server_address[1]
+    target_url = _access_url(get_best_lan_ip(), _server_port)
+    state.lan_url = target_url
+    info_path = os.path.join(os.path.expanduser("~/.gemini"), "remote_access_info.json")
+    try:
+        os.makedirs(os.path.dirname(info_path), exist_ok=True)
+        with open(info_path, "w", encoding="utf-8") as f:
+            json.dump({
+                "port": _server_port,
+                "token": _ACCESS_TOKEN,
+                "lan_url": target_url,
+                "updated_at": time.time(),
+            }, f, indent=2)
+    except Exception:
+        pass
+    _server_thread = threading.Thread(
+        target=server.serve_forever,
+        kwargs={"poll_interval": 0.25},
+        daemon=True,
+        name="remote-http-server",
+    )
+    _server_thread.start()
+    print(f"Локальный веб-пульт: {target_url}")
+    return target_url
+
+
+def stop_remote_server() -> None:
     global _server_instance, _server_thread
-    if _server_instance:
-        try:
-            _server_instance.shutdown()
-        except Exception:
-            pass
-        _server_instance = None
-        _server_thread = None
-        print("✔ Удаленный доступ остановлен")
+    server = _server_instance
+    thread = _server_thread
+    _server_instance = None
+    _server_thread = None
+    state.lan_url = ""
+    if server is None:
+        return
+    try:
+        server.shutdown()
+        server.server_close()
+    finally:
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout=2)
+
 
 def open_firewall_rule_elevated() -> bool:
-    """Запускает команду открытия порта 8080 в Брандмауэре Windows через запрос прав администратора (UAC)."""
+    if sys.platform != "win32":
+        return False
     try:
-        if sys.platform == "win32":
-            netsh_cmd = "netsh advfirewall firewall add rule name=DualAgentStudio8080 dir=in action=allow protocol=TCP localport=8080 profile=any"
-            ps_script = f"Start-Process cmd -Verb runAs -ArgumentList '/c {netsh_cmd}'"
-            subprocess.run(
-                ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_script],
-                capture_output=True,
-                creationflags=subprocess.CREATE_NO_WINDOW
-            )
-            return True
-    except Exception as e:
-        print(f"✖ Ошибка открытия порта: {e}")
-    return False
+        command = "netsh advfirewall firewall add rule name=DualAgentStudio8080 dir=in action=allow protocol=TCP localport=8080 profile=any"
+        script = f"Start-Process cmd -Verb runAs -ArgumentList '/c {command}'"
+        result = subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=10,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+        return result.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
 
 _tunnel_process = None
 _tunnel_url = ""
+_tunnel_lock = threading.Lock()
 
-def _drain_tunnel_stdout(proc):
-    """Фоновый поток для непрерывного чтения вывода туннеля во избежание переполнения буфера pipe."""
-    try:
-        for _ in proc.stdout:
+
+def _run_tunnel_command(
+    command: list[str],
+    pattern: re.Pattern[str],
+    timeout: float,
+    ready_pattern: re.Pattern[str] | None = None,
+) -> str:
+    """Читает вывод через очередь: проверяет появление URL и (при необходимости) подтверждение активного соединения."""
+    global _tunnel_process
+    if _tunnel_stop_flag:
+        return ""
+    process = subprocess.Popen(
+        command,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        stdin=subprocess.DEVNULL,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
+    )
+    _tunnel_process = process
+    lines: queue.Queue[str] = queue.Queue()
+    keep_buffering = threading.Event()
+    keep_buffering.set()
+
+    def read_lines() -> None:
+        try:
+            for line in process.stdout:
+                if keep_buffering.is_set():
+                    lines.put(line)
+        except (OSError, ValueError):
             pass
+
+    threading.Thread(target=read_lines, daemon=True, name="tunnel-output").start()
+    deadline = time.monotonic() + timeout
+    found_url = ""
+    is_ready = ready_pattern is None
+    try:
+        while time.monotonic() < deadline and not _tunnel_stop_flag:
+            try:
+                line = lines.get(timeout=0.25)
+            except queue.Empty:
+                if process.poll() is not None:
+                    break
+                continue
+            if not found_url:
+                match = pattern.search(line)
+                if match:
+                    found_url = match.group(0)
+            if ready_pattern is not None and not is_ready:
+                if ready_pattern.search(line):
+                    is_ready = True
+            if found_url and is_ready:
+                break
+        if _tunnel_stop_flag or (found_url and not is_ready):
+            found_url = ""
+    finally:
+        keep_buffering.clear()
+        if not found_url:
+            _terminate_process_tree(process)
+            _tunnel_process = None
+    return found_url
+
+
+_tunnel_watchdog_thread: threading.Thread | None = None
+_tunnel_stop_flag = False
+
+
+_LAND_VPS_DEFAULT_HOST = ""
+_LAND_VPS_DEFAULT_USER = "root"
+_LAND_VPS_DEFAULT_SSH_PORT = 22
+_LAND_VPS_DEFAULT_REMOTE_PORT = 8080
+
+
+def _read_local_vps_config() -> dict[str, object]:
+    """Читает локальный ~/.gemini/remote_tunnel_config.json (не попадает в git)."""
+    cfg_path = os.path.join(os.path.expanduser("~/.gemini"), "remote_tunnel_config.json")
+    if not os.path.isfile(cfg_path):
+        return {}
+    try:
+        with open(cfg_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
     except Exception:
+        return {}
+
+
+def _get_land_vps_config() -> dict[str, object]:
+    """Возвращает конфигурацию SSH-туннеля через собственный VPS (env или ~/.gemini/remote_tunnel_config.json)."""
+    local_cfg = _read_local_vps_config()
+    host = (os.getenv("LAND_VPS_HOST") or str(local_cfg.get("host") or "") or _LAND_VPS_DEFAULT_HOST).strip()
+    user = (os.getenv("LAND_VPS_USER") or str(local_cfg.get("user") or "") or _LAND_VPS_DEFAULT_USER).strip()
+    try:
+        ssh_port = int(
+            (os.getenv("LAND_VPS_SSH_PORT") or str(local_cfg.get("ssh_port") or _LAND_VPS_DEFAULT_SSH_PORT)).strip()
+        )
+    except ValueError:
+        ssh_port = _LAND_VPS_DEFAULT_SSH_PORT
+    try:
+        remote_port = int(
+            (
+                os.getenv("LAND_VPS_REMOTE_PORT")
+                or str(local_cfg.get("remote_port") or _LAND_VPS_DEFAULT_REMOTE_PORT)
+            ).strip()
+        )
+    except ValueError:
+        remote_port = _LAND_VPS_DEFAULT_REMOTE_PORT
+    key_path = (os.getenv("LAND_VPS_KEY_PATH") or str(local_cfg.get("key_path") or "")).strip()
+    if not key_path:
+        default_key = os.path.expanduser("~/.ssh/id_ed25519")
+        if os.path.isfile(default_key):
+            key_path = default_key
+    return {
+        "host": host,
+        "user": user,
+        "ssh_port": ssh_port,
+        "remote_port": remote_port,
+        "key_path": key_path,
+    }
+
+
+def _cleanup_stale_land_vps_tunnel(cfg: dict[str, object]) -> None:
+    """Освобождает зависший предыдущий обратный SSH-туннель Dual Agent Studio на LandVPS."""
+    host = str(cfg["host"])
+    user = str(cfg["user"])
+    ssh_port = int(cfg["ssh_port"])
+    remote_port = int(cfg["remote_port"])
+    key_path = str(cfg.get("key_path") or "")
+    if not host or not user:
+        return
+    cmd = [
+        "ssh", "-T",
+        "-p", str(ssh_port),
+        "-o", "BatchMode=yes",
+        "-o", "GSSAPIAuthentication=no",
+        "-o", "StrictHostKeyChecking=accept-new",
+        "-o", "ConnectTimeout=5",
+    ]
+    if key_path and os.path.isfile(key_path):
+        cmd.extend(["-i", key_path])
+    cmd.extend([
+        f"{user}@{host}",
+        f"if ss -tln 2>/dev/null | grep -q ':{remote_port} '; then pkill -9 -f '[D]UAL_AGENT_VPS_TUNNEL_READY' 2>/dev/null || true; sleep 0.25; fi",
+    ])
+    try:
+        subprocess.run(
+            cmd,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=10,
+            creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
+        )
+    except (OSError, subprocess.SubprocessError):
         pass
 
-def start_tunnel(port: int = 8080) -> str:
-    """
-    Запускает сверхнадёжный защищённый HTTPS-туннель для мгновенного входа со смартфона.
-    Приоритет 1: OpenSSH туннель localhost.run (стандартный ssh.exe Windows 10/11) -> мгновенный HTTPS-адрес,
-                не зависит от блокировок QUIC/РКН и полностью исключает Cloudflare Error 1033.
-    Приоритет 2: Cloudflare Tunnel (cloudflared.exe с протоколом http2) как резерв.
-    Приоритет 3: localtunnel как дополнительный fallback.
-    Запускается с флагом CREATE_NO_WINDOW (окна консоли не открываются).
-    """
-    global _tunnel_process, _tunnel_url
-    if _tunnel_url:
-        return _tunnel_url
 
-    creation_flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+def _build_tunnel_providers(port: int) -> list[tuple[str, list[str], re.Pattern[str], float, re.Pattern[str] | None]]:
+    """Формирует список провайдеров внешнего туннеля с приоритетом LandVPS."""
+    providers: list[tuple[str, list[str], re.Pattern[str], float, re.Pattern[str] | None]] = []
+    vps = _get_land_vps_config()
+    vps_host = str(vps["host"])
+    vps_user = str(vps["user"])
+    vps_ssh_port = int(vps["ssh_port"])
+    vps_remote_port = int(vps["remote_port"])
+    vps_key_path = str(vps.get("key_path") or "")
 
-    # 1. Приоритет 1: localhost.run через стандартный OpenSSH Windows
-    try:
-        known_hosts = "NUL" if sys.platform == "win32" else "/dev/null"
-        cmd = [
-            "ssh",
-            "-o", "StrictHostKeyChecking=no",
-            "-o", f"UserKnownHostsFile={known_hosts}",
-            "-o", "ServerAliveInterval=30",
+    if vps_host and vps_user:
+        vps_cmd = [
+            "ssh", "-T",
+            "-p", str(vps_ssh_port),
+            "-o", "BatchMode=yes",
+            "-o", "GSSAPIAuthentication=no",
+            "-o", "StrictHostKeyChecking=accept-new",
+            "-o", "ConnectTimeout=10",
+            "-o", "ExitOnForwardFailure=yes",
+            "-o", "ServerAliveInterval=15",
             "-o", "ServerAliveCountMax=3",
-            "-R", f"80:127.0.0.1:{port}",
-            "nokey@localhost.run"
+            "-o", "TCPKeepAlive=yes",
         ]
-        _tunnel_process = subprocess.Popen(
-            cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            encoding="utf-8",
-            errors="ignore",
-            creationflags=creation_flags
-        )
+        if vps_key_path and os.path.isfile(vps_key_path):
+            vps_cmd.extend(["-i", vps_key_path])
+        vps_url = f"http://{vps_host}:{vps_remote_port}"
+        vps_cmd.extend([
+            "-R", f"0.0.0.0:{vps_remote_port}:127.0.0.1:{port}",
+            f"{vps_user}@{vps_host}",
+            f"orig_ppid=$PPID; trap 'kill 0 2>/dev/null; exit 0' TERM INT HUP; echo DUAL_AGENT_VPS_TUNNEL_READY {vps_url}; while [ \"$orig_ppid\" -gt 1 ] && kill -0 \"$orig_ppid\" 2>/dev/null; do sleep 3 & wait $!; done",
+        ])
+        providers.append((
+            "landvps",
+            vps_cmd,
+            re.compile(rf"http://{re.escape(vps_host)}:{vps_remote_port}"),
+            25,
+            re.compile(r"DUAL_AGENT_VPS_TUNNEL_READY"),
+        ))
 
-        start_time = time.time()
-        while time.time() - start_time < 10:
-            line = _tunnel_process.stdout.readline()
-            if not line:
-                break
-            m = re.search(r"https://[a-zA-Z0-9-]+\.lhr\.life", line)
-            if m:
-                _tunnel_url = m.group(0)
-                state.lan_url = _tunnel_url
-                print(f"✔ Защищенный HTTPS-туннель активен: {_tunnel_url}")
-                threading.Thread(target=_drain_tunnel_stdout, args=(_tunnel_process,), daemon=True).start()
-                return _tunnel_url
-    except Exception as e:
-        print(f"⚠ Ошибка запуска OpenSSH-туннеля: {e}")
+    cloudflared = os.path.join(APP_DIR, "cloudflared.exe")
+    if os.path.exists(cloudflared):
+        providers.append((
+            "cloudflared",
+            [cloudflared, "tunnel", "--protocol", "http2", "--url", f"http://127.0.0.1:{port}"],
+            re.compile(r"https://[a-zA-Z0-9-.]+\.trycloudflare\.com"),
+            16,
+            re.compile(r"Registered tunnel connection", re.IGNORECASE),
+        ))
+    providers.extend([
+        (
+            "localhost.run",
+            [
+                "ssh", "-T", "-o", "StrictHostKeyChecking=no",
+                "-o", f"UserKnownHostsFile={'NUL' if sys.platform == 'win32' else '/dev/null'}",
+                "-o", "ConnectTimeout=10",
+                "-o", "ExitOnForwardFailure=yes",
+                "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3",
+                "-o", "TCPKeepAlive=yes",
+                "-R", f"80:127.0.0.1:{port}", "nokey@localhost.run",
+            ],
+            re.compile(r"https://[a-zA-Z0-9-.]+\.lhr\.life"),
+            15,
+            None,
+        ),
+        (
+            "localtunnel",
+            ["npx.cmd" if sys.platform == "win32" else "npx", "-y", "localtunnel", "--port", str(port)],
+            re.compile(r"https://[^\s]+"),
+            15,
+            None,
+        ),
+    ])
+    return providers
 
-    # 2. Приоритет 2: Cloudflare Tunnel (http2)
-    cf_exe = os.path.join(APP_DIR, "cloudflared.exe")
-    if not os.path.exists(cf_exe) and hasattr(sys, "_MEIPASS"):
-        meipass_cf = os.path.join(getattr(sys, "_MEIPASS"), "cloudflared.exe")
-        if os.path.exists(meipass_cf):
-            cf_exe = meipass_cf
 
-    if os.path.exists(cf_exe):
-        try:
-            cmd = [cf_exe, "tunnel", "--protocol", "http2", "--url", f"http://127.0.0.1:{port}"]
-            _tunnel_process = subprocess.Popen(
-                cmd,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                encoding="utf-8",
-                errors="ignore",
-                creationflags=creation_flags
-            )
-            start_time = time.time()
-            while time.time() - start_time < 12:
-                line = _tunnel_process.stdout.readline()
-                if not line:
-                    break
-                m = re.search(r"https://[a-zA-Z0-9-]+\.trycloudflare\.com", line)
-                if m:
-                    _tunnel_url = m.group(0)
-                    state.lan_url = _tunnel_url
-                    print(f"✔ Защищенный Cloudflare HTTPS-туннель активен: {_tunnel_url}")
-                    threading.Thread(target=_drain_tunnel_stdout, args=(_tunnel_process,), daemon=True).start()
-                    return _tunnel_url
-        except Exception as e:
-            print(f"⚠ Ошибка запуска Cloudflare: {e}")
-
-    # 3. Приоритет 3: localtunnel fallback
-    try:
-        cmd = ["npx.cmd" if sys.platform == "win32" else "npx", "-y", "localtunnel", "--port", str(port)]
-        _tunnel_process = subprocess.Popen(
-            cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            encoding="utf-8",
-            errors="ignore",
-            creationflags=creation_flags
-        )
-        start_time = time.time()
-        while time.time() - start_time < 12:
-            line = _tunnel_process.stdout.readline()
-            if not line:
-                break
-            if "your url is:" in line:
-                _tunnel_url = line.split("your url is:")[1].strip()
-                state.lan_url = _tunnel_url
-                print(f"✔ Защищенный localtunnel активен: {_tunnel_url}")
-                threading.Thread(target=_drain_tunnel_stdout, args=(_tunnel_process,), daemon=True).start()
-                return _tunnel_url
-    except Exception as e:
-        print(f"✖ Ошибка запуска интернет-туннеля: {e}")
-
-    return ""
-
-def stop_tunnel():
+def _start_tunnel_once(port: int = 8080) -> str:
     global _tunnel_process, _tunnel_url
-    if _tunnel_process:
-        try:
-            if sys.platform == "win32":
-                subprocess.run(
-                    ["taskkill", "/PID", str(_tunnel_process.pid), "/T", "/F"],
-                    capture_output=True,
-                    creationflags=subprocess.CREATE_NO_WINDOW
-                )
-            else:
-                _tunnel_process.kill()
-        except Exception:
-            pass
-        _tunnel_process = None
+    with _tunnel_lock:
+        if _tunnel_stop_flag:
+            return ""
+        if _tunnel_url and _tunnel_process is not None and _tunnel_process.poll() is None:
+            return _tunnel_url
         _tunnel_url = ""
 
-# Алиасы для обратной совместимости
+        providers = _build_tunnel_providers(port)
+        for name, command, pattern, timeout, ready_pattern in providers:
+            if _tunnel_stop_flag:
+                break
+            if name == "landvps":
+                _cleanup_stale_land_vps_tunnel(_get_land_vps_config())
+                if _tunnel_stop_flag:
+                    break
+            try:
+                url = _run_tunnel_command(command, pattern, timeout, ready_pattern=ready_pattern)
+            except OSError:
+                continue
+            if _tunnel_stop_flag:
+                if _tunnel_process is not None:
+                    _terminate_process_tree(_tunnel_process)
+                    _tunnel_process = None
+                break
+            if url:
+                secured_url = url.rstrip("/") + "/?" + urlencode({"token": _ACCESS_TOKEN})
+                _tunnel_url = secured_url
+                state.lan_url = secured_url
+                info_path = os.path.join(os.path.expanduser("~/.gemini"), "remote_access_info.json")
+                try:
+                    data = {}
+                    if os.path.isfile(info_path):
+                        with open(info_path, "r", encoding="utf-8") as f:
+                            data = json.load(f)
+                    data["tunnel_url"] = secured_url
+                    with open(info_path, "w", encoding="utf-8") as f:
+                        json.dump(data, f, ensure_ascii=False, indent=2)
+                except Exception:
+                    pass
+                print(f"✔ Активен внешний туннель ({name}): {secured_url}", flush=True)
+                return secured_url
+        _tunnel_process = None
+        return ""
+
+
+def _tunnel_watchdog_loop(port: int) -> None:
+    global _tunnel_process, _tunnel_url, _tunnel_stop_flag
+    while not _tunnel_stop_flag:
+        time.sleep(3)
+        if _tunnel_stop_flag:
+            break
+        if _tunnel_process is None or _tunnel_process.poll() is not None:
+            _start_tunnel_once(port)
+
+
+def start_tunnel(port: int = 8080) -> str:
+    """Запускает внешний защищённый туннель и сторожевой поток автовосстановления связи."""
+    global _tunnel_watchdog_thread, _tunnel_stop_flag
+    _tunnel_stop_flag = False
+    url = _start_tunnel_once(port)
+    if _tunnel_watchdog_thread is None or not _tunnel_watchdog_thread.is_alive():
+        _tunnel_watchdog_thread = threading.Thread(
+            target=_tunnel_watchdog_loop,
+            args=(port,),
+            daemon=True,
+            name="tunnel-watchdog",
+        )
+        _tunnel_watchdog_thread.start()
+    return url
+
+
+def stop_tunnel() -> None:
+    global _tunnel_process, _tunnel_url, _tunnel_stop_flag
+    _tunnel_stop_flag = True
+    process = _tunnel_process
+    _tunnel_process = None
+    _tunnel_url = ""
+    if process is not None:
+        _terminate_process_tree(process)
+        if process.stdout is not None:
+            try:
+                process.stdout.close()
+            except Exception:
+                pass
+    with _tunnel_lock:
+        if _tunnel_process is not None:
+            _terminate_process_tree(_tunnel_process)
+            _tunnel_process = None
+        _tunnel_url = ""
+    if _server_instance is not None:
+        state.lan_url = _access_url(get_best_lan_ip(), _server_port)
+
+
 start_localtunnel = start_tunnel
 stop_localtunnel = stop_tunnel
 
+
 if __name__ == "__main__":
-    url = start_remote_server(8080)
-    print(f"Remote Dashboard активен по адресу: {url}")
+    port = 8080
+    args = sys.argv[1:]
+    with_tunnel = "--tunnel" in args
+    clean_args = [a for a in args if a != "--tunnel"]
+    if clean_args and clean_args[0].isdigit():
+        port = int(clean_args[0])
+    url = start_remote_server(port)
+    if not url and port == 8080:
+        print("Порт 8080 занят другим процессом, запускаем на 8085...")
+        port = 8085
+        url = start_remote_server(port)
+    print(f"Remote Dashboard: {url}")
+    if with_tunnel or port == 8085:
+        tunnel_url = start_tunnel(port)
+        if tunnel_url:
+            print(f"PUBLIC_TUNNEL_URL: {tunnel_url}")
     try:
         while True:
             time.sleep(1)
     except KeyboardInterrupt:
+        stop_tunnel()
         stop_remote_server()

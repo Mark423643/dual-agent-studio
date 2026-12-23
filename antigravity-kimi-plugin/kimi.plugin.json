@@ -1,0 +1,16 @@
+{
+  "name": "antigravity-bridge",
+  "version": "1.0.0",
+  "description": "Bridge for delegating heavy code generation and testing to Antigravity CLI (Gemini 4 Hydrogen / Gemini Helium)",
+  "keywords": [
+    "antigravity",
+    "gemini",
+    "dual-agent",
+    "coding",
+    "worker"
+  ],
+  "author": "Antigravity",
+  "skills": [
+    "./skills/antigravity"
+  ]
+}

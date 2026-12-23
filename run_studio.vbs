@@ -1,3 +1,8 @@
 Set WshShell = CreateObject("WScript.Shell")
-WshShell.CurrentDirectory = "C:\Users\user\Desktop\Project Claude code\Claude with gemini agents"
-WshShell.Run Chr(34) & "C:\Users\user\Desktop\Project Claude code\Claude with gemini agents\.venv\Scripts\pythonw.exe" & Chr(34) & " app.py", 0, False
+Set Fso = CreateObject("Scripting.FileSystemObject")
+BaseDir = Fso.GetParentFolderName(WScript.ScriptFullName)
+WshShell.CurrentDirectory = BaseDir
+PythonPath = BaseDir & "\.venv\Scripts\pythonw.exe"
+If Not Fso.FileExists(PythonPath) Then PythonPath = "pythonw"
+AppPath = BaseDir & "\app.py"
+WshShell.Run Chr(34) & PythonPath & Chr(34) & " " & Chr(34) & AppPath & Chr(34), 0, False

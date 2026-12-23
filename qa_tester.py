@@ -16,9 +16,13 @@ def _get_python_interpreter() -> str:
     local_venv = os.path.join(os.getcwd(), ".venv", "Scripts", "python.exe")
     if os.path.isfile(local_venv):
         return local_venv
-    # 2. .venv рядом со скриптом
-    script_dir = os.path.dirname(os.path.abspath(__file__))
-    app_venv = os.path.join(script_dir, ".venv", "Scripts", "python.exe")
+    # 2. .venv рядом со скриптом или исполняемым файлом студии
+    base_dir = (
+        os.path.dirname(os.path.abspath(sys.executable))
+        if getattr(sys, "frozen", False)
+        else os.path.dirname(os.path.abspath(__file__))
+    )
+    app_venv = os.path.join(base_dir, ".venv", "Scripts", "python.exe")
     if os.path.isfile(app_venv):
         return app_venv
     # 3. Если запущено внутри скомпилированного exe (DualAgentStudio.exe), находим реальный python.exe
@@ -108,6 +112,71 @@ def run_tests() -> tuple[bool, str]:
         return False, f"Ошибка QA: не удалось запустить unittest: {exc}"
 
 
+def _format_readable_test_output(raw_output: str) -> str:
+    """Преобразует сырой verbose-вывод unittest в чистый структурированный список."""
+    lines = raw_output.splitlines()
+    passed_items = []
+    failed_items = []
+    pending_desc = ""
+
+    for line in lines:
+        stripped = line.strip()
+        if not stripped:
+            continue
+        m = re.match(r"^([\w_]+)\s*\((.*?)\)\s*\.\.\.\s*(ok|FAIL|ERROR)", stripped)
+        if m:
+            t_name = m.group(1)
+            t_path = m.group(2)
+            t_status = m.group(3)
+            if t_status == "ok":
+                passed_items.append((t_name, t_path, pending_desc))
+            else:
+                failed_items.append((t_name, t_path, t_status, pending_desc))
+            pending_desc = ""
+            continue
+
+        if " ... " in stripped:
+            parts = stripped.rsplit(" ... ", 1)
+            status_part = parts[1].strip()
+            if status_part in ("ok", "FAIL", "ERROR"):
+                desc_part = parts[0].strip()
+                if status_part == "ok":
+                    passed_items.append((desc_part, "", pending_desc))
+                else:
+                    failed_items.append((desc_part, "", status_part, pending_desc))
+                pending_desc = ""
+                continue
+
+        if (
+            not stripped.startswith(("Ran ", "OK", "FAILED", "==", "--", "Traceback", "File ", "[PROGRESS]"))
+            and not any(k in stripped for k in ("⚠", "✖", "✔", "Warning", "Exception", "Error:"))
+        ):
+            pending_desc = stripped
+        else:
+            pending_desc = ""
+
+    sections = []
+    if failed_items:
+        sections.append(f"ПРОВАЛЕННЫЕ ТЕСТЫ ({len(failed_items)}):")
+        for item in failed_items:
+            name, path, status, desc = item
+            desc_str = f" — {desc}" if desc else ""
+            sections.append(f"  ✖ [{status}] {name}{desc_str}")
+        sections.append("")
+
+    if passed_items:
+        sections.append(f"УСПЕШНЫЕ ТЕСТЫ ({len(passed_items)}):")
+        for item in passed_items:
+            name, path, desc = item
+            desc_str = f"\n    └─ {desc}" if desc else ""
+            sections.append(f"  ✔ {name}{desc_str}")
+        sections.append("")
+
+    if sections:
+        return "\n".join(sections)
+    return raw_output if raw_output else "Вывод отсутствует."
+
+
 def run_qa_suite(qa_model: str = "gemini-3.8-flash-high") -> tuple[bool, str]:
     """Выполняет детерминированный QA и сохраняет только подтверждённые результаты."""
     print("\n" + "─" * 60)
@@ -116,6 +185,7 @@ def run_qa_suite(qa_model: str = "gemini-3.8-flash-high") -> tuple[bool, str]:
 
     success, test_output = run_tests()
     test_count = _extract_test_count(test_output)
+    formatted_tests = _format_readable_test_output(test_output)
     report_lines = [
         "=" * 60,
         "ОТЧЁТ QA: ДЕТЕРМИНИРОВАННЫЙ UNITTEST",
@@ -124,8 +194,7 @@ def run_qa_suite(qa_model: str = "gemini-3.8-flash-high") -> tuple[bool, str]:
         f"Выполнено тестов: {test_count if test_count is not None else 'не определено'}",
         "=" * 60,
         "",
-        "ВЫВОД UNITTEST:",
-        test_output if test_output else "Вывод отсутствует.",
+        formatted_tests,
         "",
         "─" * 60,
         "ЗАКЛЮЧЕНИЕ QA:",

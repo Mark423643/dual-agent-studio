@@ -70,9 +70,9 @@ def build_compact_audit_prompt() -> str:
         "Use literal headings and structured lists. Immediate termination after information delivery.\n\n"
         "ЗАДАЧА: Проведи строгий аудит архитектуры проекта 'Dual Agent Studio Pro'.\n"
         "КОНТЕКСТ ПРОЕКТА:\n"
-        "- Назначение: Студия дуэтной разработки (Kimi/Claude Архитектор/Ревьюер + Gemini 3.8 Flash High Воркер).\n"
-        "- Ключевые файлы: app.py (GUI CustomTkinter), worker.py (исполнитель agy), planner.py (планировщик TDD), "
-        "reviewer.py (контролер diff), account_manager.py (ротация 3 Google AI Pro слотов), remote_server.py (QR/HTTPS туннель).\n"
+        "- Назначение: Мультиагентная студия (PRO-слот #4 Архитектор/Ревьюер: Gemini 4 Neon/Carbon/Helium/Claude 5.5 + Слоты #1-3 Воркер: Gemini 4 Hydrogen/Helium).\n"
+        "- Ключевые файлы: app.py (GUI CustomTkinter), model_registry.py (реестр моделей), worker.py (исполнитель agy), planner.py (планировщик TDD), "
+        "reviewer.py (контролер diff), qa_tester.py (локальный unittest), account_manager.py (ротация слотов и автовозврат PRO #4), remote_server.py / remote_ui.py (веб-пульт и SSH-туннель).\n"
         f"- Последние коммиты:\n{commits}\n"
         f"- Изменения (git diff stat):\n{diff_stat if diff_stat else 'Рабочее дерево чисто'}\n"
         f"- Статус тестов: {'УСПЕШНО' if tests_ok else 'ОШИБКА'}\n"
@@ -87,11 +87,22 @@ def build_compact_audit_prompt() -> str:
     return prompt
 
 def get_kimi_command() -> list[str]:
+    kimi_bin = shutil.which("kimi")
+    if not kimi_bin:
+        default_kimi = os.path.expanduser(r"~\.kimi-code\bin\kimi.exe")
+        if os.path.isfile(default_kimi):
+            kimi_bin = default_kimi
+    if kimi_bin and os.path.isfile(kimi_bin):
+        return [kimi_bin]
+
     js_entry = os.path.expandvars(r"%APPDATA%\npm\node_modules\@moonshot-ai\kimi-code\dist\main.mjs")
-    if os.path.exists(js_entry):
+    if os.path.isfile(js_entry):
+        node_bin = shutil.which("node") or r"C:\Program Files\nodejs\node.exe"
+        if os.path.isfile(node_bin):
+            return [node_bin, js_entry]
         return ["node", js_entry]
-    exe = shutil.which("kimi")
-    return [exe] if exe else ["kimi"]
+
+    return [kimi_bin or "kimi"]
 
 def run_kimi_audit():
     print("=" * 65)
@@ -131,12 +142,6 @@ def run_kimi_audit():
 
     reader_thread = threading.Thread(target=read_output)
     reader_thread.start()
-
-    while reader_thread.is_alive():
-        elapsed = int(time.time() - start_time)
-        print(f"\r  Kimi анализирует проект... Прошло: {elapsed} сек", end="", flush=True)
-        time.sleep(1)
-
     reader_thread.join()
     stdout = stdout_buffer[0] if stdout_buffer else ""
     total_time = int(time.time() - start_time)
